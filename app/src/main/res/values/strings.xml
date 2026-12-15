@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">个人任务规划与管理系统</string>
+    <string name="tab_views">视图</string>
+    <string name="tab_filtered_views">筛选视图</string>
+    <string name="tab_schedule">日程</string>
+    <string name="tab_planning">时间规划</string>
+    <string name="tab_library">事项库</string>
+    <string name="tab_inbox">收集箱</string>
+    <string name="tab_ideas">想法库</string>
+    <string name="tab_goals">目标库</string>
+    <string name="tab_projects">项目库</string>
+    <string name="tab_tasks">任务库</string>
+    <string name="tab_routines">例行事项库</string>
+    <string name="tab_archive">归档库</string>
+    <string name="tab_mine">我的</string>
+</resources>

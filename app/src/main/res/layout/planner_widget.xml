@@ -1,0 +1,8 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="14dp" android:background="#F3FAF6">
+    <TextView android:id="@+id/widget_add" android:layout_width="match_parent" android:layout_height="44dp"
+        android:text="今日计划                       ＋ 收集" android:textSize="17sp" android:textStyle="bold" android:textColor="#087254"/>
+    <TextView android:id="@+id/widget_rows" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:textSize="15sp" android:lineSpacingExtra="5dp" android:textColor="#162D27"/>
+</LinearLayout>
