@@ -54,7 +54,7 @@ internal fun parseCapture(text:String,today:LocalDate):Capture {
         if(uri!=null) runCatching {
             context.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
             change((value+"\n"+uri.toString()).trim())
-        }.onFailure { android.widget.Toast.makeText(context,"文件不支持持久授权",0).show() }
+        }.onFailure { android.widget.Toast.makeText(context,"文件不支持持久授权",android.widget.Toast.LENGTH_SHORT).show() }
     }
     EntryButton("关联本机图片或文档",{pick.launch(arrayOf("*/*"))})
     EntryText("仅保存引用，其他设备需要重新关联本机文件。",12,EntryMuted)
@@ -69,7 +69,7 @@ internal fun parseCapture(text:String,today:LocalDate):Capture {
                     intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 context.startActivity(intent)
-            }.onFailure { android.widget.Toast.makeText(context,"无法打开，请重新关联",0).show() }
+            }.onFailure { android.widget.Toast.makeText(context,"无法打开，请重新关联",android.widget.Toast.LENGTH_SHORT).show() }
         })
     }
 }

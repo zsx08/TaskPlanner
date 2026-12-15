@@ -20,6 +20,11 @@ static class Program {
             if(cloud.Resolve(new(),local)["term"]["start"]!="new")return 7;
             local["term"]["TOUCHED"]="10";
             if(!Portable.Same(cloud.Resolve(new(),local)["term"],rows["term"]))return 8;
+            Data original=new(){["entry/test"]=new(){["title"]="A",["desc"]="B"}};
+            Data phone=new(){["entry/test"]=new(){["title"]="A1",["desc"]="B"}};
+            Data desktop=new(){["entry/test"]=new(){["title"]="A",["desc"]="B1"}};
+            var combined=Portable.Merge(original,desktop,phone,(_,_,_)=>throw new InvalidOperationException());
+            if(combined["entry/test"]["title"]!="A1"||combined["entry/test"]["desc"]!="B1")return 9;
             ApplicationConfiguration.Initialize();
             using var form=new Planner();
             return form.Smoke() ? 0 : 6;
@@ -34,8 +39,8 @@ sealed class Planner:Form {
     Data rows=new(),baseline=new();
     Snapshot? prior;
     string owner="",key="",path="";
-    bool dirty=false,loading=false;
-    bool draft=false;
+    bool dirty,loading;
+    bool draft;
     bool Discard()=>!draft||Yes("尚未应用编辑，放弃当前表单内容？");
     readonly ListBox list=new(){Dock=DockStyle.Fill,IntegralHeight=false,BorderStyle=BorderStyle.None,ItemHeight=34};
     readonly TextBox search=new(){PlaceholderText="搜索名称或介绍",Width=240};
@@ -52,7 +57,7 @@ sealed class Planner:Form {
     readonly FlowLayoutPanel editor=new(){Dock=DockStyle.Right,Width=474,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,Padding=new(16),BackColor=Color.White};
     static readonly Row types=new(){["TASK"]="任务",["PROJECT"]="项目",["GOAL"]="目标",["EVENT"]="日程",["ROUTINE"]="例行事项",["IDEA"]="构想与规划"};
     string filter="全部",id="";
-    record Line(string Id,string Label){public override string ToString()=>Label;}
+    sealed record Line(string Id,string Label){public override string ToString()=>Label;}
     static Button Btn(string text,Action run){
         var b=new Button{Text=text,FlatStyle=FlatStyle.Flat,AutoSize=true,Height=42,BackColor=Color.FromArgb(222,241,233),ForeColor=Color.FromArgb(16,94,71),Padding=new(7,4,7,4)};
         b.FlatAppearance.BorderSize=0;
@@ -93,7 +98,7 @@ sealed class Planner:Form {
         editor.Controls.Add(Btn("本机 AI 规划建议",async()=>await Suggest()));
         FormClosing+=(_,e)=>{if(!Discard()||dirty&&!Yes("仍有未保存到文件或云端的修改，放弃并退出？"))e.Cancel=true;};
         var monday=DateTime.Today.AddDays(-(((int)DateTime.Today.DayOfWeek+6)%7));
-        rows["term"]=new(){["start"]=monday.ToString("yyyy-MM-dd"),["end"]=monday.AddDays(111).ToString("yyyy-MM-dd")};
+        rows["term"]=new(){["start"]=monday.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),["end"]=monday.AddDays(111).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)};
         Reload();SelectRow("");
     }
     string Ask(string text,bool secret=true){
@@ -131,7 +136,7 @@ sealed class Planner:Form {
         if(!EnsureKey())return;
         var dest=path;
         if(dest==""||choose){
-            using var dialog=new SaveFileDialog{Filter="加密备份|*.tpbackup",FileName="Planner-"+DateTime.Today.ToString("yyyy-MM-dd")+".tpbackup"};
+            using var dialog=new SaveFileDialog{Filter="加密备份|*.tpbackup",FileName="Planner-"+DateTime.Today.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)+".tpbackup"};
             if(dialog.ShowDialog()!=DialogResult.OK)return;
             dest=dialog.FileName;
         }
@@ -151,10 +156,10 @@ sealed class Planner:Form {
             using var cloud=new Cloud(mail,password,candidate);
             Enabled=false;status.Text="正在读取加密版本…";
             var snap=await cloud.Fetch();
-            if(prior!=null && prior.Head.Any(f=>!snap.Head.Any(t=>f==t || f.Split('-')[1]==t.Split('-')[1]&&long.Parse(t.Split('-')[2])>long.Parse(f.Split('-')[2]))))
+            if(prior!=null && prior.Head.Any(f=>!snap.Head.Any(t=>f==t || f.Split('-')[1]==t.Split('-')[1]&&long.Parse(t.Split('-')[2],CultureInfo.InvariantCulture)>long.Parse(f.Split('-')[2],CultureInfo.InvariantCulture))))
                 throw new InvalidDataException("检测到云端回退，已停止");
             var local=new Data(rows);
-            if(prior==null && !local.Keys.Any(x=>x.StartsWith("course/")))local.Remove("term");
+            if(prior==null && !local.Keys.Any(x=>x.StartsWith("course/",StringComparison.Ordinal)))local.Remove("term");
             var next=snap.Resolve(baseline,local);
             int changes=next.Keys.Union(snap.Rows.Keys).Count(x=>!Portable.Same(next.GetValueOrDefault(x),snap.Rows.GetValueOrDefault(x)));
             if(changes>0||snap.Concurrent){
@@ -174,8 +179,8 @@ sealed class Planner:Form {
     static DateTime Stamp(string? s)=>long.TryParse(s,out long n)?DateTimeOffset.FromUnixTimeMilliseconds(n).LocalDateTime:DateTime.Today;
     void RenderBlocks(){
         blocks.Items.Clear();
-        foreach(var s in slots)blocks.Items.Add(Stamp(s?["start"]?.ToString()).ToString("yyyy-MM-dd HH:mm")+
-            (s?["end"]==null?"":"  –  "+Stamp(s["end"]?.ToString()).ToString("MM-dd HH:mm"))+"  "+s?["result"]);
+        foreach(var s in slots)blocks.Items.Add(Stamp(s?["start"]?.ToString()).ToString("yyyy-MM-dd HH:mm",CultureInfo.InvariantCulture)+
+            (s?["end"]==null?"":"  –  "+Stamp(s["end"]?.ToString()).ToString("MM-dd HH:mm",CultureInfo.InvariantCulture))+"  "+s?["result"]);
     }
     static DateTime? SlotTime(string raw,DateTime date){
         var text=raw.Trim();
@@ -210,11 +215,11 @@ sealed class Planner:Form {
     void Reload(){
         loading=true;list.Items.Clear();
         foreach(var (key,r) in rows){
-            bool course=key.StartsWith("course/");
-            if(!course&&!key.StartsWith("entry/"))continue;
+            bool course=key.StartsWith("course/",StringComparison.Ordinal);
+            if(!course&&!key.StartsWith("entry/",StringComparison.Ordinal))continue;
             string name=r.GetValueOrDefault(course?"name":"title",""),type=types.GetValueOrDefault(r.GetValueOrDefault("type",""),"");
             var cat=course?"课程":r.ContainsKey("ARCHIVED_AT")?"归档":r.GetValueOrDefault("inbox")=="true"?"收集箱":type;
-            var today=r.GetValueOrDefault("PLAN_DATE")==DateTime.Today.ToString("yyyy-MM-dd")||r.ContainsKey("DEADLINE")&&Stamp(r["DEADLINE"]).Date==DateTime.Today;
+            var today=r.GetValueOrDefault("PLAN_DATE")==DateTime.Today.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)||r.ContainsKey("DEADLINE")&&Stamp(r["DEADLINE"]).Date==DateTime.Today;
             bool hasSlot=r.TryGetValue("TIME_BLOCKS",out var raw)&&raw!="[]"&&cat!="归档"&&cat!="收集箱";
             if(hasSlot)today|=JsonNode.Parse(raw!)!.AsArray().Any(s=>s?["start"]!=null &&
                 (s["end"]==null?Stamp(s["start"]?.ToString()).Date==DateTime.Today:
@@ -233,9 +238,9 @@ sealed class Planner:Form {
         inbox.Checked=key==""||r.GetValueOrDefault("inbox")=="true";inbox.Enabled=key==""||inbox.Checked;
         plan.Text=r.GetValueOrDefault("PLAN_DATE","").Replace("-","");
         deadline.Text=r.TryGetValue("DEADLINE",out var due)?Stamp(due).ToString("yyyyMMddHHmm",CultureInfo.InvariantCulture):"";
-        info.Text=key==""?"快速收集 · 填写名称后应用修改":key.StartsWith("course/")?"课程 · "+r.GetValueOrDefault("location")+"  周"+r.GetValueOrDefault("weekday")+"  第"+r.GetValueOrDefault("section")+"大节（只读）":
+        info.Text=key==""?"快速收集 · 填写名称后应用修改":key.StartsWith("course/",StringComparison.Ordinal)?"课程 · "+r.GetValueOrDefault("location")+"  周"+r.GetValueOrDefault("weekday")+"  第"+r.GetValueOrDefault("section")+"大节（只读）":
             (r.ContainsKey("ARCHIVED_AT")?"已归档 · 只读":"条目详情  ·  子任务 "+r.GetValueOrDefault("count","1"))+"\n"+r.GetValueOrDefault("NEXT_ACTION");
-        bool can=!key.StartsWith("course/")&&!r.ContainsKey("ARCHIVED_AT");
+        bool can=!key.StartsWith("course/",StringComparison.Ordinal)&&!r.ContainsKey("ARCHIVED_AT");
         desc.ReadOnly=title.ReadOnly=!can;
         blocks.Enabled=can;
         slots=JsonNode.Parse(r.GetValueOrDefault("TIME_BLOCKS","[]"))!.AsArray();
@@ -244,7 +249,7 @@ sealed class Planner:Form {
         draft=false;
     }
     void Apply(){
-        if(id.StartsWith("course/")||title.Text.Trim()==""||id!=""&&rows[id].ContainsKey("ARCHIVED_AT"))return;
+        if(id.StartsWith("course/",StringComparison.Ordinal)||title.Text.Trim()==""||id!=""&&rows[id].ContainsKey("ARCHIVED_AT"))return;
         var type=types.First(x=>x.Value==(string)kind.SelectedItem!).Key;
         if(type=="EVENT"&&!inbox.Checked && slots.Count==0){MessageBox.Show("请先添加日程时间段");return;}
         var r=new Row(rows.GetValueOrDefault(id)??new Row());
@@ -262,33 +267,33 @@ sealed class Planner:Form {
             else if(!DateTime.TryParseExact(deadline.Text,"yyyyMMddHHmm",CultureInfo.InvariantCulture,DateTimeStyles.None,out var time)){
                 MessageBox.Show("截止时间请填写 12 位年月日时分");return;
             }else if(!r.TryGetValue("DEADLINE",out var old)||Stamp(old).ToString("yyyyMMddHHmm",CultureInfo.InvariantCulture)!=deadline.Text)
-                r["DEADLINE"]=new DateTimeOffset(time).ToUnixTimeMilliseconds().ToString();
+                r["DEADLINE"]=new DateTimeOffset(time).ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
         }
         if(type=="ROUTINE"&&!inbox.Checked) {
-            r.TryAdd("REPEAT_RULE","每天");r.TryAdd("ROUTINE_START",DateTime.Today.ToString("yyyy-MM-dd"));
+            r.TryAdd("REPEAT_RULE","每天");r.TryAdd("ROUTINE_START",DateTime.Today.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture));
         }
         if(type=="IDEA")r.TryAdd("COMMITMENT","IDEA");
         if(id=="")id="entry/"+Guid.NewGuid();
-        r["TOUCHED"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString();rows[id]=r;dirty=true;Reload();SelectRow(id);
+        r["TOUCHED"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);rows[id]=r;dirty=true;Reload();SelectRow(id);
     }
     void Check(){
         if(draft){MessageBox.Show("请先点击应用修改");return;}
         if(!rows.TryGetValue(id,out var row)||row.GetValueOrDefault("type")!="TASK"||row.ContainsKey("ARCHIVED_AT")||row["inbox"]=="true"){MessageBox.Show("请选择未归档任务");return;}
-        int count=int.Parse(row.GetValueOrDefault("count","1"));
+        int count=int.Parse(row.GetValueOrDefault("count","1"),CultureInfo.InvariantCulture);
         if(!int.TryParse(count==1?"1":Ask("子任务序号 1 至 "+count,false),out var i)||i<1||i>count)return;
         string k="sub/"+(i-1);
         var r=new Row(row);
         var mark=System.Text.Json.Nodes.JsonNode.Parse(r.GetValueOrDefault(k,"{}"))!.AsObject();
         if(mark["status"]?.ToString()=="STOPPED")return;
-        if(mark["depends"] is {} dep && System.Text.Json.Nodes.JsonNode.Parse(r.GetValueOrDefault("sub/"+dep,"{}"))?["status"]?.ToString()!="DONE"){
+        if(mark["status"]?.ToString() is not ("WAITING" or "DONE") && mark["depends"] is {} dep && System.Text.Json.Nodes.JsonNode.Parse(r.GetValueOrDefault("sub/"+dep,"{}"))?["status"]?.ToString()!="DONE"){
             MessageBox.Show("请先完成前置子任务");return;
         }
         if(mark["status"]?.ToString() is "DONE" or "WAITING"){
-            mark["status"]="OPEN";mark.Remove("completedAt");mark.Remove("completedOn");mark.Remove("remind");mark["condition"]="";
+            mark["status"]="OPEN";mark.Remove("remind");mark.Remove("completedAt");mark.Remove("completedOn");mark.Remove("remind");mark["condition"]="";
         }else{
-            mark["status"]="DONE";mark["completedAt"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();mark["completedOn"]=int.Parse(DateTime.Now.ToString("yyyyMMdd"));
+            mark["status"]="DONE";mark["completedAt"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();mark["completedOn"]=int.Parse(DateTime.Now.ToString("yyyyMMdd",CultureInfo.InvariantCulture),CultureInfo.InvariantCulture);
         }
-        r["count"]=count.ToString();r[k]=mark.ToJsonString();r["TOUCHED"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString();rows[id]=r;dirty=true;Reload();SelectRow(id);
+        r["count"]=count.ToString(CultureInfo.InvariantCulture);r[k]=mark.ToJsonString();r["TOUCHED"]=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);rows[id]=r;dirty=true;Reload();SelectRow(id);
     }
     public bool Smoke(){
         title.Text="数学作业";inbox.Checked=false;plan.Text="20261215";deadline.Text="202612151730";
@@ -297,7 +302,7 @@ sealed class Planner:Form {
         Apply();Check();
         var sample=new DateTime(2026,12,15,9,30,0);
         return SlotTime("0930",sample)==sample && SlotTime("202612150930",DateTime.Today)==sample &&
-            SlotTime("202602300930",sample)==null && blocks.Items.Count==2 && !blocks.Items[1]!.ToString()!.Contains("–") &&
+            SlotTime("202602300930",sample)==null && blocks.Items.Count==2 && !blocks.Items[1]!.ToString()!.Contains('–') &&
             rows[id]["title"]=="数学作业"&&rows[id]["sub/0"].Contains("DONE")&&rows[id]["PLAN_DATE"]=="2026-12-15"&&
             Stamp(rows[id]["DEADLINE"])==new DateTime(2026,12,15,17,30,0);
     }
@@ -310,7 +315,7 @@ sealed class Planner:Form {
             var body=JsonSerializer.Serialize(new {model,stream=false,prompt="将以下事项拆成三到七项可验证的下一步，并给出时间安排建议。仅用中文回答。\n"+title.Text+"\n"+desc.Text});
             using var res=await http.PostAsync("http://127.0.0.1:11434/api/generate",new StringContent(body,Encoding.UTF8,"application/json"));
             res.EnsureSuccessStatusCode();
-            var result=JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("response").GetString();
+            var result=JsonElement.Parse(await res.Content.ReadAsStringAsync()).GetProperty("response").GetString();
             MessageBox.Show(result,"规划建议");
         }catch(Exception){MessageBox.Show("本机模型不可用，请检查服务和模型名称");}
     }

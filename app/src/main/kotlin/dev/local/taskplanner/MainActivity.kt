@@ -1,6 +1,9 @@
 package dev.local.taskplanner
 
 import android.os.Bundle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import dev.local.taskplanner.entry.SystemColors
 import android.content.Intent
 import dev.local.taskplanner.entry.IdeaReminders
@@ -24,11 +27,16 @@ class MainActivity : ComponentActivity() {
         dev.local.taskplanner.entry.loadAppearance(getSharedPreferences("board",0))
         if (savedInstanceState == null) openReminder(intent)
         appLock.protect()
-        if(android.os.Build.VERSION.SDK_INT>=25) {
-            getSystemService(android.content.pm.ShortcutManager::class.java).dynamicShortcuts=listOf(
-                android.content.pm.ShortcutInfo.Builder(this,"collect").setShortLabel("快速收集")
-                    .setIcon(android.graphics.drawable.Icon.createWithResource(this,android.R.drawable.ic_input_add))
-                    .setIntent(Intent(this,MainActivity::class.java).setAction(PlannerWidget.ADD)).build())
+        if(android.os.Build.VERSION.SDK_INT>=25) lifecycleScope.launch(Dispatchers.IO) {
+            val context = applicationContext
+            try {
+                context.getSystemService(android.content.pm.ShortcutManager::class.java).dynamicShortcuts=listOf(
+                    android.content.pm.ShortcutInfo.Builder(context,"collect").setShortLabel("快速收集")
+                        .setIcon(android.graphics.drawable.Icon.createWithResource(context,android.R.drawable.ic_input_add))
+                        .setIntent(Intent(context,MainActivity::class.java).setAction(PlannerWidget.ADD)).build())
+            } catch (e: RuntimeException) {
+                android.util.Log.w("TaskPlanner", "Shortcut update unavailable", e)
+            }
         }
         setContent {
             SystemColors()

@@ -37,7 +37,7 @@ static class Portable
         return Encoding.UTF8.GetString(plain);
     }
     public static Data Read(string text,string key){
-        if(!text.StartsWith("TP1:")) throw new InvalidDataException("请选择 TP1 加密备份");
+        if(!text.StartsWith("TP1:",StringComparison.Ordinal)) throw new InvalidDataException("请选择 TP1 加密备份");
         var data=JsonSerializer.Deserialize<Data>(Unlock(key,text[4..]))!;
         if(!data.ContainsKey("term")) throw new InvalidDataException("缺少学期数据");
         return data;
@@ -45,19 +45,35 @@ static class Portable
     public static string Write(Data data,string key)=>"TP1:"+Lock(key,JsonSerializer.Serialize(data));
     public static bool Same(Row? a,Row? b)=>a==b || a!=null && b!=null && a.Count==b.Count &&
         a.All(kv=>b.TryGetValue(kv.Key,out var value) && value==kv.Value);
+    static readonly string[] StructuralFields=["type","count","ARCHIVED_AT","COMMITMENT"];
     public static Data Merge(Data baseline,Data local,Data cloud,Func<string,Row?,Row?,bool> choose){
         Data result=new();
         foreach(var id in local.Keys.Union(cloud.Keys)){
             var a=local.GetValueOrDefault(id);
             var b=cloud.GetValueOrDefault(id);
             var old=baseline.GetValueOrDefault(id);
+            // Match Android's three-way merge for independent edits to the same entry.
+            if(id.StartsWith("entry/",StringComparison.Ordinal) && old!=null && a!=null && b!=null &&
+               !Same(a,b) && !Same(a,old) && !Same(b,old) &&
+               StructuralFields.All(k=>a.GetValueOrDefault(k)==b.GetValueOrDefault(k))){
+                Row joined=new();
+                foreach(var field in a.Keys.Union(b.Keys)){
+                    var left=a.GetValueOrDefault(field);
+                    var right=b.GetValueOrDefault(field);
+                    var original=old.GetValueOrDefault(field);
+                    var value=left==right||right==original?left:left==original?right:choose(id,a,b)?left:right;
+                    if(value!=null)joined[field]=value;
+                }
+                result[id]=joined;
+                continue;
+            }
             var winner=Same(a,b)||Same(old,b)?a:Same(old,a)?b:choose(id,a,b)?a:b;
             if(winner!=null)result[id]=winner;
         }
         return result;
     }
 }
-record Snapshot(string[] Head,Data Rows,string[] Deleted,Dictionary<string,long> Edits,bool Concurrent=false){
+sealed record Snapshot(string[] Head,Data Rows,string[] Deleted,Dictionary<string,long> Edits,bool Concurrent=false){
     public static long Time(Row? row)=>long.TryParse(row?.GetValueOrDefault("TOUCHED"),out var n)?n:0;
     public Data Resolve(Data baseline,Data local){
         var copy=new Data(local);
@@ -81,7 +97,7 @@ sealed class Cloud : IDisposable {
     }
     public void Dispose()=>http.Dispose();
     static string Writer(string file)=>file.Split('-')[1];
-    static long Rev(string file)=>long.Parse(file.Split('-')[2]);
+    static long Rev(string file)=>long.Parse(file.Split('-')[2],System.Globalization.CultureInfo.InvariantCulture);
     string Purpose(string file)=>"planner-dav-v1/"+owner+"/"+file;
     async Task<string[]> List(){
         using var req=new HttpRequestMessage(new HttpMethod("PROPFIND"),Root);
@@ -157,7 +173,7 @@ sealed class Cloud : IDisposable {
         var now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var edits=next.Keys.Union(deleted).ToDictionary(k=>k,k=>
             Portable.Same(before.Rows.GetValueOrDefault(k),next.GetValueOrDefault(k)) ? before.Edits.GetValueOrDefault(k) :
-            Snapshot.Time(next.GetValueOrDefault(k)) is >0 and var t ? t : now);
+            Snapshot.Time(next.GetValueOrDefault(k)) is >0 and var t ? Math.Max(t,before.Edits.GetValueOrDefault(k)) : now);
         var payload=JsonSerializer.SerializeToUtf8Bytes(new {
             edits,
             parents=string.Join(",",before.Head),records=next,deleted,added=next.Keys.Except(before.Rows.Keys).ToArray(),

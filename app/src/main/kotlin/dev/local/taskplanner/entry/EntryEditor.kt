@@ -104,7 +104,7 @@ internal fun EntryEditor(
             initial[EntryField.AREA_MODE.name]="inherit"
         }
         initial[EntryField.COMMITMENT.name] = if (existing?.type == EntryType.IDEA) existing.stage.name else IdeaStage.IDEA.name
-        mutableStateOf(initial)
+        mutableStateOf<Map<String,String>>(initial)
     }
     var missingTitle by rememberSaveable { mutableStateOf(false) }
     var formError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -121,7 +121,7 @@ internal fun EntryEditor(
     var scheduleJson by rememberSaveable {
         mutableStateOf(existing?.properties?.get(EntryField.TIME_BLOCKS).orEmpty())
     }
-    var drafts by rememberSaveable { mutableStateOf(hashMapOf<String,String>()) }
+    var drafts by rememberSaveable { mutableStateOf<Map<String,String>>(emptyMap()) }
     val blankId = rememberSaveable { UUID.randomUUID() }
     val slots = remember(scheduleJson,drafts,type,scheduleDate) {
         val original = readSchedule(scheduleJson).ifEmpty {

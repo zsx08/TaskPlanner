@@ -128,8 +128,9 @@ internal fun report(data:PlannerData,a:LocalDate,b:LocalDate):ReviewNumbers {
     for(e in data.entries.filter { it.isDaily && !it.inInbox }) EntryText(e.title+"  "+Routine(e.properties).rate(a,b),14)
     val backlog=remember(table,planner.day){ table.assignmentsOn(LocalDate.now()).count{it.key !in table.completed} }
     EntryText("当前待处理课程任务  $backlog",14)
-    val trend by produceState(emptyList<Pair<LocalDate,Int>>(),table,a,b){
-        value=withContext(Dispatchers.Default){
+    var trend by remember(table,a,b,planner.day) { mutableStateOf(emptyList<Pair<LocalDate,Int>>()) }
+    LaunchedEffect(table,a,b,planner.day) {
+        trend=withContext(Dispatchers.Default){
             val last=minOf(b,LocalDate.now())
             (6L downTo 0L).map { last.minusDays(it) }.filter {it>=a}.map { d->
                 val future=table.checkedOn.filterValues { it>d.toString() }.keys

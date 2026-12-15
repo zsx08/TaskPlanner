@@ -345,7 +345,7 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
         withContext(Dispatchers.IO) { EntryStore(app).use { it.save(changed) } }
         if(next.status==SubtaskStatus.DONE) {
             val ready=progress.marked.filterValues { it.depends==index && it.status in listOf(SubtaskStatus.OPEN,SubtaskStatus.WAITING) }
-            if(ready.isNotEmpty()) android.widget.Toast.makeText(app,"前置已完成 · "+ready.map { (i,s)->s.name.ifBlank{"子任务 ${i+1}"} }.joinToString(),1).show()
+            if(ready.isNotEmpty()) android.widget.Toast.makeText(app,"前置已完成 · "+ready.map { (i,s)->s.name.ifBlank{"子任务 ${i+1}"} }.joinToString(),android.widget.Toast.LENGTH_LONG).show()
         }
         entries = replaceEntries(entries.orEmpty(), listOf(changed))
         if (changed.progress(now).finished) {

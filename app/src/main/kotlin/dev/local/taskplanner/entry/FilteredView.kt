@@ -67,7 +67,7 @@ internal fun FilteredView(
 ) {
     var filter by rememberSaveable { mutableStateOf(EntryFilter.ALL_TASKS) }
     var query by rememberSaveable { mutableStateOf("") }
-    var extra by rememberSaveable { mutableStateOf(hashMapOf<String,String>()) }
+    var extra by rememberSaveable { mutableStateOf<Map<String,String>>(emptyMap()) }
     var expanded by rememberSaveable { mutableStateOf(false) }
     var optionId by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf("") }

@@ -165,7 +165,26 @@ internal fun merge(base: Records, local: Records, remote: Records, choices: Map<
                     val value = when {
                         left == right || right == old?.get(f) -> left
                         left == old?.get(f) -> right
-                        f=="TOUCHED" && left!=null && right!=null -> maxOf(left,right)
+                        f == "TOUCHED" && left != null && right != null ->
+                            if ((left.toLongOrNull() ?: 0L) > (right.toLongOrNull() ?: 0L)) left else right
+                        f == "HEART_LOG" && newer != null -> {
+                            val prior = projectDays(old?.get(f))
+                            val localDays = projectDays(left)
+                            val cloudDays = projectDays(right)
+                            val log = JSONObject()
+                            for (day in localDays.keys + cloudDays.keys) {
+                                val l = localDays[day]
+                                val r = cloudDays[day]
+                                val kept = when {
+                                    l == r || r == prior[day] -> l
+                                    l == prior[day] -> r
+                                    newer(key) -> l
+                                    else -> r
+                                } ?: continue
+                                log.put(day, JSONObject().put("done", kept.done).put("summary", kept.summary))
+                            }
+                            log.takeIf { it.length() > 0 }?.toString()
+                        }
                         choose(f, left, right) -> left
                         else -> right
                     }
@@ -208,16 +227,25 @@ internal fun merge(base: Records, local: Records, remote: Records, choices: Map<
     for ((key, row) in output.toMap()) {
         if (key.startsWith("entry/")) {
             val changed = row.toMutableMap()
-            for (field in listOf("AREA", "NATURE")) row[field]?.let { aliases[it] }?.let { changed[field] = it }
+            for (field in listOf("AREA", "NATURE", "COURSE")) row[field]?.let { aliases[it] }?.let { changed[field] = it }
             for (field in listOf("GOAL", "PROJECT")) {
                 val parent = row[field] ?: continue
                 if ("entry/$parent" in base && "entry/$parent" !in output) changed.remove(field)
             }
             output[key] = changed
         }
+        if (key.startsWith("extra/") && key.endsWith("/homework")) {
+            val id = key.substringAfter('/').substringBefore('/')
+            aliases[id]?.let { kept ->
+                output.remove(key)
+                output.putIfAbsent("extra/$kept/" + key.substringAfter("extra/$id/"), row)
+            }
+        }
         if (key.startsWith("done/") || key.startsWith("change/") || key.startsWith("carry/") || key.startsWith("work/")) {
             val lesson = key.substringAfter('/')
             val course = lesson.substringBefore('/')
+            // Weekly tasks and exams have stable keys independent of any one course.
+            if (course == "weekly" || course == "exam") continue
             val kept = aliases[course] ?: course
             if ("course/$kept" !in output && "carry/$lesson" !in output) output.remove(key)
             else if (course != kept) {

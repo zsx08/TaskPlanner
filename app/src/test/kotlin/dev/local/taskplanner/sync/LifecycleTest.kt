@@ -8,6 +8,48 @@ import java.time.LocalDate
 import java.util.UUID
 
 class LifecycleTest {
+    @Test fun independentProjectDaysKeepLatestTimestampAndBothSummaries() {
+        val item = PlannerEntry(UUID.randomUUID(),EntryType.PROJECT,"阅读","",mapOf(EntryField.HEART to "是"),false)
+        val id = "entry/${item.id}"
+        val base = PlannerData(listOf(item),emptyList(),term).records()
+        fun edit(day:String) = base + (id to (base.getValue(id) + ("HEART_LOG" to
+            writeProjectDay(null, day, ProjectDay(true,day)))))
+        val previous = CloudCopy(emptyMap(),base,"v1")
+        val cloud = CloudCopy(emptyMap(),edit("2026-12-08"),"v2",edits=mapOf(id to 20L))
+        val plan = Preview(edit("2026-12-07"),previous,cloud)
+        val (merged,times) = plan.automatic(mapOf(id to 10L))
+        assertEquals(20L,times[id])
+        val days = projectDays(merged.toData().entries.single().properties[EntryField.HEART_LOG])
+        assertEquals(setOf("2026-12-07","2026-12-08"),days.keys)
+        assertTrue(days.all { (day,entry) -> entry.done && entry.summary == day })
+    }
+
+    @Test fun syncPreservesExamAndWeeklyProgress() {
+        val exam = CourseExam(date=monday.toString())
+        val task = CourseTask(name="报告", fixedWeekday=1)
+        val table = term.copy(courses=listOf(course.copy(tasks=listOf(task), exams=listOf(exam))))
+        val weekly = table.assignmentsOn(monday).single { it.key.startsWith("weekly/") }.key
+        val saved = table.toggle(exam.id,monday).toggle(weekly,monday)
+            .copy(work=mapOf(weekly to WorkState().encode()))
+        val rows = PlannerData(emptyList(),emptyList(),saved).records()
+        val result = Preview(rows,EmptyCloud,EmptyCloud).automatic(emptyMap()).first.toData().timetable
+        assertEquals(saved.completed,result.completed)
+        assertEquals(saved.checkedOn,result.checkedOn)
+        assertEquals(saved.work,result.work)
+    }
+
+    @Test fun sameCourseImportRemapsLinkedItemsAndHomeworkExceptions() {
+        val local = course.copy(source="math")
+        val remote = local.copy(id=UUID.randomUUID().toString())
+        val task = PlannerEntry(UUID.randomUUID(),EntryType.TASK,"报告","",mapOf(EntryField.COURSE to local.id),false)
+        val here = PlannerData(listOf(task),emptyList(),term.copy(courses=listOf(local),
+            extras=mapOf("${local.id}/$monday/homework" to "false"))).records()
+        val there = PlannerData(emptyList(),emptyList(),term.copy(courses=listOf(remote))).records()
+        val saved = merge(emptyMap(),here,there).records.toData()
+        assertEquals(remote.id,saved.entries.single().properties[EntryField.COURSE])
+        assertEquals("false",saved.timetable.extras["${remote.id}/$monday/homework"])
+    }
+
     @Test fun homeworkUsesOneEditableCourseTaskAndKeepsLessonIdentity() {
         val enabled=course.copy(homework=false,review=false).withHomework(true).withHomework(true)
         assertEquals(1,enabled.tasks.count { it.isHomework })

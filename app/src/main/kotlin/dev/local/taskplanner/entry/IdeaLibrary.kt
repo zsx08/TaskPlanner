@@ -63,9 +63,13 @@ private fun ReminderSettings() {
             EntryButton("开启计划通知", { settings.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri)) })
         } else if (Build.VERSION.SDK_INT >= 31 && !context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()) {
             val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, uri)
-            if (intent.resolveActivity(context.packageManager) != null) {
-                EntryButton("允许准时提醒", { settings.launch(intent) })
-            }
+            EntryButton("允许准时提醒", {
+                try {
+                    settings.launch(intent)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    settings.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri))
+                }
+            })
         }
     }
 }

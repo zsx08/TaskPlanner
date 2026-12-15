@@ -42,7 +42,8 @@ internal data class Preview(
         val result = merge(prior, here, joined, newer = ::newer).records
         for (id in result.keys + prior.keys + here.keys + times.keys) {
             if (result[id] != joined[id]) {
-                times[id] = pending[id] ?: here[id]?.get("TOUCHED")?.toLongOrNull() ?: System.currentTimeMillis()
+                val localTime = pending[id] ?: here[id]?.get("TOUCHED")?.toLongOrNull() ?: System.currentTimeMillis()
+                times[id] = maxOf(times[id] ?: 0L, localTime)
             } else if (id in pending && here[id] == result[id]) {
                 times[id] = maxOf(times[id] ?: 0L, pending.getValue(id))
             }
