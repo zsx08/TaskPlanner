@@ -50,7 +50,8 @@ internal object IdeaReminders {
         runCatching { schedule(context, listOfNotNull(next,resume,regular).minOrNull()) }.onFailure { Log.e("IdeaAlarm", "Alarm unavailable", it) }
         val notifications = context.getSystemService(NotificationManager::class.java)
         for (item in changes) {
-            if (!item.returned) notifications.cancel(item.id.toString(), 1)
+            if (!item.returned) runCatching { notifications.cancel(item.id.toString(), 1) }
+                .onFailure { Log.w("IdeaAlarm", "Could not dismiss reminder", it) }
         }
         if (context.getSharedPreferences("planner-sync", 0).getBoolean("alerts", true)) for (item in due) {
             runCatching { notify(context, notifications, item) }.onFailure { Log.w("IdeaAlarm", "Notification unavailable", it) }

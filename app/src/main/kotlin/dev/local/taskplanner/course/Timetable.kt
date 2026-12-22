@@ -239,17 +239,18 @@ internal data class Timetable(
         for (date in dates) {
             for (lesson in lessonsOn(date)) {
                 if (lesson.exam) continue
-                val tasks = if (forTaskGeneration) lesson.course.tasks.filter { !it.isHomework && it.fixedWeekday == 0 }
+                val tasks = if (forTaskGeneration) lesson.course.tasks
+                    .filter { !it.isHomework && it.fixedWeekday == 0 }.sortedBy { it.startTime }
                     else lesson.assignments(hasHomework(lesson))
                 for (task in tasks) {
-                val due = task.dateFor(date)
-                val from = when (task.id) {
-                    "review" -> lesson.course.reviewFrom
-                    "homework" -> ""
-                    else -> if (forTaskGeneration || due == today || task.deadline!=null || "${lesson.key}/${task.id}" in work) "" else continue
-                }
-                if (from.isNotEmpty() && date < LocalDate.parse(from)) continue
-                include(AssignedWork("${lesson.key}/${task.id}", due, task.title(lesson.course.name),task.deadline?.on(due),lesson.course.id))
+                    val due = task.dateFor(date)
+                    val from = when (task.id) {
+                        "review" -> lesson.course.reviewFrom
+                        "homework" -> ""
+                        else -> if (forTaskGeneration || due == today || task.deadline!=null || "${lesson.key}/${task.id}" in work) "" else continue
+                    }
+                    if (from.isNotEmpty() && date < LocalDate.parse(from)) continue
+                    include(AssignedWork("${lesson.key}/${task.id}", due, task.title(lesson.course.name),task.deadline?.on(due),lesson.course.id))
                 }
             }
         }

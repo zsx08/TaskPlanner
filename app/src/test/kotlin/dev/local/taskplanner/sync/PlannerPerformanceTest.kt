@@ -11,6 +11,22 @@ import org.junit.Test
 
 // Fixed fixtures, median times for local comparison. Correctness, never wall time, gates CI.
 class PlannerPerformanceTest {
+    @Test fun maintenanceReleasesOnFailureCancellationAndEarlyReturn() {
+        fun interrupted() { Maintenance.trySync { return } }
+        interrupted()
+        assertFalse(Maintenance.isSyncing)
+        for (error in listOf(IllegalStateException(),java.util.concurrent.CancellationException())) {
+            val result = runCatching { Maintenance.trySync { throw error } }
+            assertSame(error,result.exceptionOrNull())
+            assertFalse(Maintenance.isSyncing)
+        }
+        assertTrue(Maintenance.trySync {
+            assertTrue(Maintenance.isSyncing)
+            assertFalse(Maintenance.trySync { fail("overlapping writer") })
+        })
+        assertFalse(Maintenance.isSyncing)
+    }
+
     private val date = LocalDate.of(2026, 12, 7)
     private val now = date.atMinute(540)
     private val day = PlannerDay.current(now)

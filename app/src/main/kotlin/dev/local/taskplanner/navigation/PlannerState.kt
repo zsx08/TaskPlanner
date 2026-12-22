@@ -530,8 +530,9 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
                 val current = snapshot()
                 if (old != current) {
                     refreshWidget()
-                    if (old?.timetable != current?.timetable) viewModelScope.launch(Dispatchers.IO) {
+                    if (old != null && old.timetable != current?.timetable) viewModelScope.launch(Dispatchers.IO) {
                         runCatching { IdeaReminders.sync(app) }
+                            .onFailure { Log.w("TaskPlanner","Could not refresh course reminders",it) }
                     }
                     previous = if (undoable && old != null && current != null) old to current else null
                     canUndo = previous != null

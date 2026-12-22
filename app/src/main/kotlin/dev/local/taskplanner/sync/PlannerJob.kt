@@ -10,7 +10,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 
 internal object Maintenance {
-    val syncing = AtomicBoolean(false)
+    private val syncing = AtomicBoolean(false)
+    val isSyncing get() = syncing.get()
+
+    // Acquire and release inside the same coroutine, including cancellation and
+    // early returns from the background worker.
+    inline fun trySync(action: () -> Unit): Boolean {
+        if (!syncing.compareAndSet(false,true)) return false
+        try {
+            action()
+            return true
+        } finally {
+            syncing.set(false)
+        }
+    }
     @Volatile var live = false
     fun schedule(context: Context) {
         val prefs = context.getSharedPreferences("planner-sync",0)
@@ -42,7 +55,11 @@ class PlannerJob : JobService() {
         return false
     }
     private suspend fun maintain() {
-        if (Maintenance.live || !Maintenance.syncing.compareAndSet(false,true)) return
+        if (!Maintenance.live) Maintenance.trySync { runMaintenance() }
+    }
+
+    private suspend fun runMaintenance() {
+        if (Maintenance.live) return
         val prefs = getSharedPreferences("planner-sync",0)
         try {
             if (prefs.getBoolean("autoBackup",true)) History(this).capture()
@@ -73,7 +90,7 @@ class PlannerJob : JobService() {
             if (e is CancellationException) throw e
             recordSync(this,"后台维护未完成 · "+((e as? SyncProblem)?.detail ?: e.javaClass.simpleName))
             prefs.edit().putString("background","后台维护未完成，请检查网络及授权").apply()
-        } finally { Maintenance.syncing.set(false) }
+        }
     }
 }
 

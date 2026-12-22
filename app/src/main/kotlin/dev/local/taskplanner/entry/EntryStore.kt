@@ -28,7 +28,7 @@ internal class EntryStore(context: Context) : SQLiteOpenHelper(context, "planner
         val cached = snapshot?.takeIf { it.revision == revision }?.rows?.get()
         val before = cached ?: entries()
         val result = resolveEntryChanges(before,changes,now)
-        saveAll(result.writes, previous = before.associateBy { it.id })
+        if (result.writes.isNotEmpty()) saveAll(result.writes, previous = before.associateBy { it.id })
         val current = if (result.writes.isEmpty()) revision else syncValue(REVISION)
         if (current != null && result.writes.none { row -> row.properties.values.any { it.isEmpty() } }) {
             snapshot = Snapshot(current,result.entries)

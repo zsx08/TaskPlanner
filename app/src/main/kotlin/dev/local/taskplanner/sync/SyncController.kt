@@ -33,9 +33,10 @@ internal class SyncController(
         if (value) capture()
     }
 
+    private var backupJob: Job? = null
     fun capture(force: Boolean = false) {
-        if (!force && !autoBackup) return
-        scope.launch {
+        if (!force && (!autoBackup || backupJob?.isActive == true)) return
+        backupJob = scope.launch {
             try {
                 snapshots = withContext(Dispatchers.IO) { history.capture(force); history.names() }
                 backupProblem = false
@@ -128,35 +129,34 @@ internal class SyncController(
 
     private fun execute(action: suspend () -> String) {
         if (busy) return
-        if (!Maintenance.syncing.compareAndSet(false,true)) {
-            message = "后台正在维护数据，请稍后重试"
-            return
+        scope.launch {
+            if (!Maintenance.trySync { runAction(action) }) message = "后台正在维护数据，请稍后重试"
         }
+    }
+
+    private suspend fun runAction(action: suspend () -> String) {
         busy = true
         failed = false
         message = ""
-        scope.launch {
-            try {
-                message = action()
-            } catch (failure: Throwable) {
-                if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
-                if (failure is Error && failure !is LinkageError) throw failure
-                failed = true
-                message = when (failure) {
-                    is SyncProblem -> failure.detail
-                    is GeneralSecurityException -> "无法解密，请检查两端同步密钥、账号或备份文件。本机数据未被覆盖"
-                    is javax.net.ssl.SSLException -> "无法验证安全连接，已停止同步"
-                    is java.io.IOException -> "连接中断或文件读取失败，本机数据已保留，请稍后重试"
-                    is TimeoutCancellationException -> "请求超时，稍后请重试"
-                    is LinkageError -> "当前设备与同步组件不兼容"
-                    is IllegalArgumentException, is org.json.JSONException -> "内容格式有误，请检查密钥、备份或云端数据版本"
-                    else -> "操作未完成，请检查网络、账号与云端配置（${failure.javaClass.simpleName}）"
-                }
-            } finally {
-                if(message.isNotBlank()) recordSync(context,message)
-                Maintenance.syncing.set(false)
-                busy = false
+        try {
+            message = action()
+        } catch (failure: Throwable) {
+            if (failure is CancellationException && failure !is TimeoutCancellationException) throw failure
+            if (failure is Error && failure !is LinkageError) throw failure
+            failed = true
+            message = when (failure) {
+                is SyncProblem -> failure.detail
+                is GeneralSecurityException -> "无法解密，请检查两端同步密钥、账号或备份文件。本机数据未被覆盖"
+                is javax.net.ssl.SSLException -> "无法验证安全连接，已停止同步"
+                is java.io.IOException -> "连接中断或文件读取失败，本机数据已保留，请稍后重试"
+                is TimeoutCancellationException -> "请求超时，稍后请重试"
+                is LinkageError -> "当前设备与同步组件不兼容"
+                is IllegalArgumentException, is org.json.JSONException -> "内容格式有误，请检查密钥、备份或云端数据版本"
+                else -> "操作未完成，请检查网络、账号与云端配置（${failure.javaClass.simpleName}）"
             }
+        } finally {
+            busy = false
+            if (message.isNotBlank()) recordSync(context,message)
         }
     }
 
@@ -253,7 +253,7 @@ internal class SyncController(
             // Wait for both local stores and any editor opened from a shortcut.
             while (true) {
                 snapshotFlow { idle() && !busy && preview == null }.first { it }
-                if (!Maintenance.syncing.get()) break
+                if (!Maintenance.isSyncing) break
                 delay(250)
             }
             if (account != null && ready) sync()
