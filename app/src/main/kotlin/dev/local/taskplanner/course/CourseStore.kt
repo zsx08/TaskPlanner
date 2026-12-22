@@ -48,9 +48,9 @@ internal class CourseStore(private val context: Context) {
                     store.setSyncValue("timetable", table.toJson().toString())
                 }
                 if (tasks.isEmpty()) return@transaction table to null
-                val existing = store.entries().mapTo(hashSetOf()) { it.id }
+                val existing = store.entryIds()
                 val fresh = tasks.filterNot { it.id in existing }
-                val tree = reconcileTasks(emptyList(),fresh,today.atMinute(0)).filterNot { it.id in existing }
+                val tree = reconcileTasks(emptyList(),fresh,today.atMinute(0),existing)
                 store.saveAll(tree,track=false)
                 // Both devices can create the same task offline. An untouched copy
                 // must always lose to an actual edit or deletion on the other device.

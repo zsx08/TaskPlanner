@@ -41,11 +41,7 @@ internal object IdeaReminders {
     @Synchronized
     fun sync(context: Context, changes: List<PlannerEntry> = emptyList()): List<PlannerEntry> {
         val now = System.currentTimeMillis()
-        val result = EntryStore(context).use { store ->
-            val changeset = resolveEntryChanges(store.entries(), changes, now)
-            store.saveAll(changeset.writes)
-            changeset
-        }
+        val result = EntryStore(context).use { it.applyChanges(changes,now) }
         val entries = result.entries
         val due = result.due
         val next = entries.filter { it.activeIdea && it.stage == IdeaStage.PLAN }.mapNotNull { it.planTime }.minOrNull()

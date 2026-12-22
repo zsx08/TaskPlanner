@@ -6,9 +6,36 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import dev.local.taskplanner.sync.Vault
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 import java.util.UUID
 
 internal class EntryStore(context: Context) : SQLiteOpenHelper(context, "planner.db", null, 3) {
+    // A weak reference never holds the user's data past the UI's lifetime. Only a
+    // transaction with the same on-disk revision can reuse the decrypted snapshot.
+    private class Snapshot(val revision: String, entries: List<PlannerEntry>) {
+        val rows = WeakReference(entries)
+    }
+    private companion object {
+        const val REVISION = "entryRevision"
+        @Volatile var snapshot: Snapshot? = null
+        val fieldsByName = EntryField.entries.associateBy { it.name }
+    }
+
+    private fun advanceRevision() = setSyncValue(REVISION, UUID.randomUUID().toString())
+
+    fun applyChanges(changes: List<PlannerEntry>, now: Long): EntryChanges = transaction {
+        val revision = syncValue(REVISION)
+        val cached = snapshot?.takeIf { it.revision == revision }?.rows?.get()
+        val before = cached ?: entries()
+        val result = resolveEntryChanges(before,changes,now)
+        saveAll(result.writes, previous = before.associateBy { it.id })
+        val current = if (result.writes.isEmpty()) revision else syncValue(REVISION)
+        if (current != null && result.writes.none { row -> row.properties.values.any { it.isEmpty() } }) {
+            snapshot = Snapshot(current,result.entries)
+        }
+        result
+    }
+
     private val vault by lazy { Vault.local(context) }
     private fun seal(field: String, value: String) = vault.lock("db/$field", value)
     private fun read(field: String, value: String) = vault.unlock("db/$field", value)
@@ -47,14 +74,20 @@ internal class EntryStore(context: Context) : SQLiteOpenHelper(context, "planner
         }
     }
 
-    fun applySnapshot(records: List<PlannerEntry>, options: List<ManagedOption>) {
+    fun applySnapshot(records: List<PlannerEntry>, options: List<ManagedOption>,
+                      previous: List<PlannerEntry>, previousOptions: List<ManagedOption>) {
         val db = writableDatabase
         check(db.inTransaction())
         val retained = records.mapTo(hashSetOf()) { it.id }
-        for (entry in entries()) if (entry.id !in retained) {
+        val removed = previous.filter { it.id !in retained }
+        for (entry in removed) {
             db.delete("entries", "id=?", arrayOf(entry.id.toString()))
         }
-        saveAll(records.asReversed(), track = false)
+        val byId = previous.associateBy { it.id }
+        val changed = records.asReversed().filter { byId[it.id] != it }
+        if (removed.isNotEmpty() && changed.isEmpty()) advanceRevision()
+        saveAll(changed, track = false, previous = byId)
+        if (options == previousOptions) return
         db.delete("entry_options", null, null)
         options.forEach { insertOption(db, it) }
     }
@@ -179,6 +212,10 @@ internal class EntryStore(context: Context) : SQLiteOpenHelper(context, "planner
         markChanged(listOf("option/$id"))
     }
 
+    fun entryIds(): Set<UUID> = readableDatabase.rawQuery("SELECT id FROM entries",null).use { rows ->
+        buildSet { while (rows.moveToNext()) add(UUID.fromString(rows.getString(0))) }
+    }
+
     fun entries(): List<PlannerEntry> = readableDatabase.rawQuery(
         "SELECT id, type, title, description, properties, in_inbox FROM entries ORDER BY rowid DESC",
         null,
@@ -193,10 +230,12 @@ internal class EntryStore(context: Context) : SQLiteOpenHelper(context, "planner
                         type = EntryType.valueOf(rows.getString(1)),
                         title = read(prefix+"title",rows.getString(2)),
                         description = read(prefix+"description",rows.getString(3)),
-                        properties = EntryField.entries.mapNotNull { field ->
-                            fields.optString(field.name).takeIf { it.isNotEmpty() }
-                                ?.let { field to it }
-                        }.toMap(),
+                        properties = buildMap {
+                            for (name in fields.keys()) {
+                                val field = fieldsByName[name] ?: continue
+                                fields.optString(name).takeIf { it.isNotEmpty() }?.let { put(field,it) }
+                            }
+                        },
                         inInbox = rows.getInt(5) == 1,
                     ),
                 )
@@ -204,30 +243,37 @@ internal class EntryStore(context: Context) : SQLiteOpenHelper(context, "planner
         }
     }
 
-    private fun entryValues(entry: PlannerEntry): ContentValues {
-        val fields = JSONObject()
-        entry.properties.forEach { (field, value) -> fields.put(field.name, value) }
+    private fun entryValues(entry: PlannerEntry, previous: PlannerEntry? = null): ContentValues {
         return ContentValues().apply {
-            put("id", entry.id.toString())
-            put("type", entry.type.name)
-            put("title", seal("entry/${entry.id}/title",entry.title))
-            put("description", seal("entry/${entry.id}/description",entry.description))
-            put("properties", seal("entry/${entry.id}/properties",fields.toString()))
-            put("in_inbox", if (entry.inInbox) 1 else 0)
+            if (previous == null) put("id", entry.id.toString())
+            if (entry.type != previous?.type) put("type", entry.type.name)
+            if (entry.title != previous?.title) put("title", seal("entry/${entry.id}/title",entry.title))
+            if (entry.description != previous?.description)
+                put("description", seal("entry/${entry.id}/description",entry.description))
+            if (entry.properties != previous?.properties) {
+                val fields = JSONObject()
+                entry.properties.forEach { (field, value) -> fields.put(field.name, value) }
+                put("properties", seal("entry/${entry.id}/properties",fields.toString()))
+            }
+            if (entry.inInbox != previous?.inInbox) put("in_inbox", if (entry.inInbox) 1 else 0)
         }
     }
 
     fun save(entry: PlannerEntry) = saveAll(listOf(entry))
 
-    fun saveAll(entries: List<PlannerEntry>, track: Boolean = true) {
+    fun saveAll(entries: List<PlannerEntry>, track: Boolean = true, previous: Map<UUID,PlannerEntry> = emptyMap()) {
         if (entries.isEmpty()) return
         val db = writableDatabase
         db.beginTransaction()
         try {
             if (track) markChanged(entries.map { "entry/${it.id}" })
+            advanceRevision()
             for (entry in entries) {
-                val values = entryValues(entry)
+                val old = previous[entry.id]
+                val values = entryValues(entry,old)
+                if (values.size() == 0) continue
                 if (db.update("entries", values, "id = ?", arrayOf(entry.id.toString())) == 0) {
+                    check(old == null)
                     db.insertOrThrow("entries", null, values)
                 }
             }
@@ -237,36 +283,38 @@ internal class EntryStore(context: Context) : SQLiteOpenHelper(context, "planner
         }
     }
 
-    fun deleteEntry(entry: PlannerEntry): List<PlannerEntry> {
+    fun deleteEntries(targets: List<PlannerEntry>) = transaction {
+        if (targets.isEmpty()) return@transaction
         val db = writableDatabase
-        val id = entry.id.toString()
-        db.beginTransaction()
-        try {
+        val rows = entries()
+        val byId = rows.associateBy { it.id }
+        val deleted = targets.associateBy { it.id.toString() }
+        for (entry in targets) {
             check(entry.isArchived || entry.inInbox || entry.type != EntryType.IDEA)
-            check(entries().any { it == entry })
-            val deleted = db.delete("entries", "id = ? AND type = ?", arrayOf(id, entry.type.name))
-            check(deleted == 1)
-            // Detach direct links only. Deleting a goal keeps each project's own tasks intact.
-            val links = when(entry.type) {
-                EntryType.GOAL -> listOf(EntryField.GOAL, EntryField.SUPER_GOAL)
-                EntryType.PROJECT -> listOf(EntryField.PROJECT, EntryField.SUPER_PROJECT)
-                EntryType.TASK -> listOf(EntryField.PROJECT)
-                else -> emptyList()
-            }
-            val changed = mutableListOf("entry/$id")
-            val remaining = entries().map { item ->
-                val link = links.find { item.properties[it] == id }
-                if (link == null || item.isArchived) return@map item
-                changed.add("entry/${item.id}")
-                val detached = item.copy(properties = item.properties - link)
-                check(db.update("entries", entryValues(detached), "id = ?", arrayOf(item.id.toString())) == 1)
-                detached
-            }
-            markChanged(changed)
-            db.setTransactionSuccessful()
-            return remaining
-        } finally {
-            db.endTransaction()
+            check(byId[entry.id] == entry)
         }
+        for (id in deleted.keys) {
+            check(db.delete("entries","id=?",arrayOf(id)) == 1)
+        }
+        // Evaluate all links against the original rows, even if the batch includes
+        // both a parent and its child. Never detach a historical archive record.
+        val changed = deleted.keys.mapTo(mutableListOf()) { "entry/$it" }
+        for (row in rows) {
+            if (row.isArchived || row.id.toString() in deleted) continue
+            val fields = row.properties.filterNot { (key, value) ->
+                when (key) {
+                    EntryField.GOAL, EntryField.SUPER_GOAL -> deleted[value]?.type == EntryType.GOAL
+                    EntryField.SUPER_PROJECT -> deleted[value]?.type == EntryType.PROJECT
+                    EntryField.PROJECT -> deleted[value]?.type.let { it == EntryType.PROJECT || it == EntryType.TASK }
+                    else -> false
+                }
+            }
+            if (fields.size == row.properties.size) continue
+            val values = entryValues(row.copy(properties=fields),row)
+            check(db.update("entries",values,"id=?",arrayOf(row.id.toString())) == 1)
+            changed.add("entry/${row.id}")
+        }
+        advanceRevision()
+        markChanged(changed)
     }
 }

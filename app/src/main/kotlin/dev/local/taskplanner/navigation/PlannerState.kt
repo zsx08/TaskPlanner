@@ -444,7 +444,7 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
     fun delete(id: UUID) = update("删除失败，请重试。", false) {
         val entry = entries.orEmpty().firstOrNull { it.id == id } ?: return@update
         if (!entry.isArchived && !entry.inInbox && entry.type == EntryType.IDEA) return@update
-        entries = withContext(Dispatchers.IO) { EntryStore(app).use { it.deleteEntry(entry) }; IdeaReminders.sync(app) }
+        entries = withContext(Dispatchers.IO) { EntryStore(app).use { it.deleteEntries(listOf(entry)) }; IdeaReminders.sync(app) }
         closeEditor()
     }
 
@@ -479,11 +479,7 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
 
     fun deleteBatch(rows: List<PlannerEntry>) = update("批量删除失败",false) {
         entries = withContext(Dispatchers.IO) {
-            EntryStore(app).use { store ->
-                store.transaction {
-                    rows.forEach { store.deleteEntry(it) }
-                }
-            }
+            EntryStore(app).use { it.deleteEntries(rows) }
             IdeaReminders.sync(app)
         }
     }
@@ -508,7 +504,7 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
                         val before = expected.records()
                         val after = old.records()
                         store.markChanged((before.keys + after.keys).filter { before[it] != after[it] })
-                        store.applySnapshot(old.entries,old.options)
+                        store.applySnapshot(old.entries,old.options,expected.entries,expected.options)
                         store.setSyncValue("timetable",old.timetable.toJson().toString())
                     }
                 }

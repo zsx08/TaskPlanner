@@ -116,15 +116,17 @@ internal class LocalReplica(private val context: Context) {
         val target = next.records.toData()
         EntryStore(context).use { store ->
             store.transaction {
-                if (store.snapshot() != plan.local || (!plan.backup && store.syncValue("head") != plan.previous.head))
+                val current = store.data()
+                if (current.records() != plan.local || (!plan.backup && store.syncValue("head") != plan.previous.head))
                     throw SyncProblem("同步期间本机数据有变化，请重新同步")
                 if (plan.local != next.records) {
                     store.setSyncValue("safety", "L1:" + Vault.local(context).lock("backup-v1", plan.local.encode()))
                     if (plan.backup) store.markChanged((plan.local.keys + next.records.keys).filter {
                         plan.local[it] != next.records[it]
                     })
-                    store.applySnapshot(target.entries, target.options)
-                    store.setSyncValue("timetable", target.timetable.toJson().toString())
+                    store.applySnapshot(target.entries, target.options, current.entries, current.options)
+                    if (current.timetable != target.timetable)
+                        store.setSyncValue("timetable", target.timetable.toJson().toString())
                 }
                 if (!plan.backup) {
                     store.setSyncValue("owner", requireNotNull(plan.uid))
