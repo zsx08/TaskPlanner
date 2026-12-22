@@ -249,6 +249,10 @@ internal fun EntryEditor(
         if (type.hasProgress && !heart && count != null && count>0) {
             properties[EntryField.SUBTASK_PROGRESS] = progress.forDay(day, daily).normalized(count, day).encode()
         }
+        fun applyExtra(field: EntryField) {
+            properties.remove(field)
+            values[field.name]?.takeIf { it.isNotBlank() }?.let { properties[field]=it }
+        }
         if (daily) {
             val rule = values[EntryField.REPEAT_RULE.name].orEmpty().ifBlank { "每天" }
             if (!rule.validRule() && !inInbox) {
@@ -257,18 +261,13 @@ internal fun EntryEditor(
             }
             properties[EntryField.REPEAT_RULE] = rule
             for (field in listOf(EntryField.PAUSED, EntryField.ROUTINE_LOG, EntryField.ROUTINE_START, EntryField.ROUTINE_END, EntryField.EXCEPTIONS)) {
-                properties.remove(field)
-                values[field.name]?.takeIf { it.isNotBlank() }?.let { properties[field] = it }
+                applyExtra(field)
             }
             if (!inInbox && EntryField.ROUTINE_START !in properties)
                 properties[EntryField.ROUTINE_START] = LocalDate.now().toString()
             val routine = Routine(properties)
             if (routine.status(LocalDate.now()) == "完成" && !EntryProgress.decode(properties[EntryField.SUBTASK_PROGRESS]).finished)
                 properties[EntryField.ROUTINE_LOG] = routine.record(LocalDate.now(), "")
-        }
-        fun applyExtra(field: EntryField) {
-            properties.remove(field)
-            values[field.name]?.takeIf { it.isNotBlank() }?.let { properties[field]=it }
         }
         if (type==EntryType.PROJECT) {
             applyExtra(EntryField.AREA_MODE)

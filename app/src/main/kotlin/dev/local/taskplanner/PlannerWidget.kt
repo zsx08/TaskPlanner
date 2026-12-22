@@ -41,7 +41,7 @@ class PlannerWidget:AppWidgetProvider() {
                 val all=EntryStore(context).use { it.entries() }
                 val table=CourseStore(context).read()
                 val rows=scheduleFor(now.localDate(),all,table).filter { it.end>now }.take(4).map { it.time+"  "+it.title }
-                val tasks=EntryFilter.TODAY.applyTo(all,"",now).filterNot { it.onHold(all) }.take(5).map { "□  "+it.title }
+                val tasks=EntryFilter.TODAY.applyTo(all,"",now).take(5).map { "□  "+it.title }
                 val n=table.assignmentsOn(day.start.localDate()).count { it.key !in table.completed }
                 (rows+tasks+if(n>0) listOf("复习与作业  $n 项") else emptyList()).joinToString("\n").ifBlank{"今天暂无安排"}
             }.getOrDefault("打开应用查看")

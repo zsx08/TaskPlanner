@@ -37,7 +37,6 @@ import dev.local.taskplanner.entry.childType
 import dev.local.taskplanner.entry.PlannerDay
 import dev.local.taskplanner.entry.SubtaskProgress
 import dev.local.taskplanner.entry.SubtaskStatus
-import dev.local.taskplanner.entry.hasProgress
 import dev.local.taskplanner.entry.isArchived
 import dev.local.taskplanner.entry.progress
 import dev.local.taskplanner.entry.IdeaReminders

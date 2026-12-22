@@ -1,6 +1,5 @@
 package dev.local.taskplanner.entry
 
-import android.app.AlertDialog
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -8,7 +7,6 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import dev.local.taskplanner.navigation.*
@@ -17,7 +15,6 @@ import dev.local.taskplanner.sync.*
 import dev.local.taskplanner.course.*
 import java.time.*
 import java.util.UUID
-import org.json.JSONObject
 
 internal fun PlannerEntry.onHold(entries:List<PlannerEntry>):Boolean = properties[PROJECT_HOLD]=="是" ||
     (properties[PROJECT]!=null && entries.any { it.id.toString()==properties[PROJECT] && it.properties[PROJECT_HOLD]=="是" && !it.isArchived })
@@ -86,8 +83,10 @@ internal fun PlannerEntry.onHold(entries:List<PlannerEntry>):Boolean = propertie
 
 internal val PlannerEntry.groupWeight get() = properties[WEIGHT]?.toDoubleOrNull()?.takeIf { it.isFinite() && it>0 } ?: 1.0
 
-internal fun PlannerEntry.groupPercent(all:List<PlannerEntry>,day:PlannerDay):Int {
-    val children=directChildren(all)
+internal fun PlannerEntry.groupPercent(all:List<PlannerEntry>,day:PlannerDay):Int =
+    percentFromChildren(directChildren(all),day)
+
+internal fun PlannerEntry.percentFromChildren(children:List<PlannerEntry>,day:PlannerDay):Int {
     if (type == EntryType.PROJECT) {
         if (success) return 100
         if (fromHeart) return 0
@@ -112,7 +111,7 @@ internal fun PlannerEntry.groupPercent(all:List<PlannerEntry>,day:PlannerDay):In
 @Composable internal fun GroupOverview(item:PlannerEntry,all:List<PlannerEntry>) {
     val p=item.properties
     val children=item.directChildren(all)
-    val percent=item.groupPercent(all,PlannerDay.current())
+    val percent=item.percentFromChildren(children,PlannerDay.current())
     val recent=(children+item).mapNotNull { it.properties[TOUCHED]?.toLongOrNull() }.maxOrNull()
     val last=recent?.localDate()
     val stale=last!=null && last<LocalDate.now().minusDays(14)

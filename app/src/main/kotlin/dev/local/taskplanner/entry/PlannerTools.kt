@@ -1,13 +1,11 @@
 package dev.local.taskplanner.entry
 
-import android.app.AlertDialog
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import dev.local.taskplanner.navigation.*
@@ -15,8 +13,6 @@ import dev.local.taskplanner.entry.EntryField.*
 import dev.local.taskplanner.sync.*
 import dev.local.taskplanner.course.*
 import java.time.*
-import java.util.UUID
-import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 

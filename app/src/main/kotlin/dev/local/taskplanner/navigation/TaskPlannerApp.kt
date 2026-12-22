@@ -39,7 +39,6 @@ import dev.local.taskplanner.entry.FilteredView
 import dev.local.taskplanner.entry.OptionManagement
 import dev.local.taskplanner.entry.PlannerBoard
 import dev.local.taskplanner.entry.SchedulePage
-import dev.local.taskplanner.entry.isArchived
 import dev.local.taskplanner.entry.activeIdea
 import dev.local.taskplanner.entry.IdeaLibrary
 import dev.local.taskplanner.entry.IdeaDecision
