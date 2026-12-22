@@ -141,7 +141,8 @@ internal fun PlannerBoard(
     val active = remember(entries) { entries.available().filter { !it.inInbox && !it.isArchived } }
     val index = remember(active) { EntryIndex(active) }
     val schedule = remember(active, day, timetable) { scheduleFor(day.start.localDate(), active, timetable) }
-    val scheduledToday = schedule.mapNotNullTo(hashSetOf()) { it.entry?.id }
+    val scheduledToday = remember(schedule) { schedule.mapNotNullTo(hashSetOf()) { it.entry?.id } }
+    val conflicts = remember(schedule) { schedule.conflictKeys() }
     fun courseRow(key: String, title: String, time: String? = null) = BoardRow(
         key, title, time = time, completed = timetable?.completed?.contains(key) == true, toggle = { onCourse(key) },
     )
@@ -177,13 +178,15 @@ internal fun PlannerBoard(
         }
     }
     val scheduledRows = schedule.map { item ->
-        val time = if (schedule.any { it.overlaps(item) }) "冲突 · ${item.time}" else item.time
+        val time = if (item.key in conflicts) "冲突 · ${item.time}" else item.time
         val model=if (item.entry == null) courseRow(item.key,item.label,time).copy(editWork={ editingLesson=item.key })
             else BoardRow(item.key,item.label,entry=item.entry,time=time)
         model.copy(current=now>=item.start && now<item.end)
     }
-    val daily = active.filter { it.isDaily && Routine(it.properties).due(day.start.localDate()) }.map {
-        if(it.properties[EntryField.INTEREST]=="是") BoardRow(it).copy(title="兴趣 · "+it.title) else BoardRow(it)
+    val daily = remember(active,day) {
+        active.filter { it.isDaily && Routine(it.properties).due(day.start.localDate()) }.map {
+            if(it.properties[EntryField.INTEREST]=="是") BoardRow(it).copy(title="兴趣 · "+it.title) else BoardRow(it)
+        }
     }
     val projects = remember(active,entries,day) {
         val all = EntryIndex(entries)
@@ -196,14 +199,16 @@ internal fun PlannerBoard(
         if(item.type==EntryType.PROJECT && !item.fromHeart) detailId=item.id.toString()
         else onOpen(item)
     }
-    val detail=active.firstOrNull { it.type==EntryType.PROJECT && it.id.toString()==detailId }
+    val detail=detailId?.let { index.byId[it] }?.takeIf { it.type==EntryType.PROJECT }
     if(detail!=null && !detail.fromHeart) {
         ProjectChecklist(detail,entries,planner,onOpen,{ detailId=it.id.toString() },{ detailId=null })
     } else if(detailId!=null) {
         LaunchedEffect(detailId) { detailId=null }
     }
     val taskTime=boardTime(active)
-    val (today, other) = boardTasks(active, day, scheduledToday, taskTime,index)
+    val (today, other) = remember(index,day,scheduledToday,taskTime) {
+        boardTasks(active,day,scheduledToday,taskTime,index)
+    }
 
     val layout = LocalPlannerLayout.current
     val date = day.start.localDate()
@@ -217,7 +222,8 @@ internal fun PlannerBoard(
         val course=timetable?.courses?.find { it.owns(ref) } ?: return BoardRow(item)
         return BoardRow(item).copy(title="${course.shortName}：${item.title}")
     }
-    val otherRows = (today+other).map(::taskRow) + courseTasks
+    val taskRows = remember(index,today,other,timetable?.courses) { (today+other).map(::taskRow) }
+    val otherRows = if (courseTasks.isEmpty()) taskRows else taskRows + courseTasks
     val prefs=LocalContext.current.getSharedPreferences("board",0)
     val orientation=if(layout.width>layout.height)"横屏" else "竖屏"
     val order=prefs.getString(orientation,null)?.boardOrder()?.filter { it in boardSections || it in timetable?.extras.orEmpty() }
@@ -227,7 +233,7 @@ internal fun PlannerBoard(
 
     val cards=linkedMapOf("日程" to scheduledRows,"复习" to reviews,
         "每日任务" to daily,"项目" to projects,"其他任务" to otherRows)
-    val decisions=active.filter { it.returned && !it.boardHidden }.map { BoardRow(it) }
+    val decisions=remember(active) { active.filter { it.returned && !it.boardHidden }.map { BoardRow(it) } }
     if(decisions.isNotEmpty()) cards["待决策"]=decisions
     for(label in order) if(label !in cards) timetable?.extras?.get(label)?.let { spec ->
         val projectRows=projects.associateBy { it.entry?.id }
@@ -243,16 +249,19 @@ internal fun PlannerBoard(
         mutableStateOf(if(prefs.getString("sortDay","")==date.toString())
             org.json.JSONObject(prefs.getString("sortRows","{}") ?: "{}") else org.json.JSONObject())
     }
-    val arranged=cards.mapValues { (label,list) ->
-        val ids=manual.optJSONArray(label)
-        val keys=if(ids==null) emptyList() else List(ids.length()){ids.getString(it)}
-        val mode=manual.optString(label)
-        when {
-            label=="日程" -> list
-            mode=="紧急度" || mode=="兴趣" -> list.sortedWith(compareBy(boardComparator(mode=="兴趣")) {
-                BoardPriority(it.entry,it.deadline)
-            })
-            else -> orderBoardRows(list,keys)
+    val arranged = linkedMapOf<String,List<BoardRow>>()
+    for ((label,list) in cards) androidx.compose.runtime.key(label) {
+        arranged[label] = remember(list,manual) {
+            val ids=manual.optJSONArray(label)
+            val keys=if(ids==null) emptyList() else List(ids.length()){ids.getString(it)}
+            val mode=manual.optString(label)
+            when {
+                label=="日程" -> list
+                mode=="紧急度" || mode=="兴趣" -> list.sortedWith(compareBy(boardComparator(mode=="兴趣")) {
+                    BoardPriority(it.entry,it.deadline)
+                })
+                else -> orderBoardRows(list,keys)
+            }
         }
     }
     val decisionsOrdered=arranged["待决策"].orEmpty().mapNotNull { it.entry }
@@ -272,10 +281,11 @@ internal fun PlannerBoard(
     }
     fun displayed(label:String)=arranged[label].orEmpty()
 
-    val planProjects=(displayed("项目").mapNotNull { it.entry } + active.filter { it.type==EntryType.PROJECT }).distinctBy { it.id }
-    val projectSteps=projectPlanTasks(planProjects,active,day,taskTime,index).map(::taskRow)
     val savedKeys=remember(timetable,date){ timetable?.planKeys(date).orEmpty() }
-    val choices=buildList {
+    var planning by androidx.compose.runtime.key(day.key) { rememberSaveable { mutableStateOf(false) } }
+    val choices = if (!planning && savedKeys.isEmpty()) emptyList() else buildList {
+        val planProjects=(displayed("项目").mapNotNull { it.entry } + active.filter { it.type==EntryType.PROJECT }).distinctBy { it.id }
+        val projectSteps=projectPlanTasks(planProjects,active,day,taskTime,index).map(::taskRow)
         fun collect(label:String,rows:List<BoardRow>) {
             for(row in rows) {
                 val state=row.entry?.todayProgress(day)
@@ -291,7 +301,6 @@ internal fun PlannerBoard(
     }.distinctBy { it.row.key }
     val byKey=choices.associateBy { it.row.key }
     val planned=savedKeys.mapNotNull { byKey[it]?.row }
-    var planning by androidx.compose.runtime.key(day.key) { rememberSaveable { mutableStateOf(false) } }
     if(planning) DailyPlanDialog(date,choices,savedKeys,busy || timetable==null,error,{ planning=false }) { keys ->
         planner.extra("dailyPlan/$date",if(keys.isEmpty()) null else org.json.JSONArray(keys).toString()) { planning=false }
     }

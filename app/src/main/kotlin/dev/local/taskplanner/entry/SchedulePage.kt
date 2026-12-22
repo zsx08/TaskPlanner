@@ -178,7 +178,7 @@ internal fun SchedulePage(planner: PlannerState, entries: List<PlannerEntry>) {
                         else planner.editSchedule(date, row.entry)
                     }
                     val current=now>=row.start && now<row.end
-                    val conflicts=rows.filter { it.overlaps(row) }
+                    val conflicts=remember(rows,row) { rows.filter { it.overlaps(row) } }
                     val color=when {
                         conflicts.isNotEmpty() -> EntryDanger
                         current -> EntryAccent

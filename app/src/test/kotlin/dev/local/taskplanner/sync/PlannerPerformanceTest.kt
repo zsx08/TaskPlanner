@@ -125,4 +125,16 @@ class PlannerPerformanceTest {
         assertFalse(routine.progress(tomorrow).finished)
         assertTrue(routine.progress(day).finished)
     }
+
+    @Test fun sortedConflictScanMatchesPairwiseOverlap() {
+        val random = kotlin.random.Random(443)
+        repeat(50) {
+            val slots = List(100) { i ->
+                val start = random.nextLong(200)
+                ScheduledItem(i.toString(),start,start+random.nextLong(10),"","","")
+            }.sortedBy { it.start }
+            val expected = slots.filter { a -> slots.any { a.overlaps(it) } }.map { it.key }.toSet()
+            assertEquals(expected,slots.conflictKeys())
+        }
+    }
 }
