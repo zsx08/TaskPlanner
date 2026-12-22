@@ -76,8 +76,10 @@ internal fun PlannerEntry.descendants(entries:List<PlannerEntry>):List<PlannerEn
 internal fun PlannerEntry.achieved(day: PlannerDay): Boolean = if (isArchived) success
     else type == EntryType.TASK && progress(day).finished
 
-internal fun PlannerEntry.groupStatus(entries: List<PlannerEntry>, day: PlannerDay): String {
-    val children = directChildren(entries)
+internal fun PlannerEntry.groupStatus(entries: List<PlannerEntry>, day: PlannerDay): String =
+    statusFromChildren(directChildren(entries),day)
+
+internal fun PlannerEntry.statusFromChildren(children: List<PlannerEntry>, day: PlannerDay): String {
     val done = children.count { it.achieved(day) }
     val closed = children.count { it.isArchived && !it.success }
     return (if(children.any { it.type==type }) "直属条目" else if(type==EntryType.PROJECT) "子任务" else "下属${type.childType?.label}") + "  $done/${children.size} 已完成" +

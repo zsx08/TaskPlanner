@@ -11,7 +11,6 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import dev.local.taskplanner.MainActivity
-import dev.local.taskplanner.entry.EntryField.*
 import kotlin.concurrent.thread
 
 class IdeaAlarmReceiver : BroadcastReceiver() {

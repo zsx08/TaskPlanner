@@ -157,8 +157,10 @@ internal fun EntryList(
                                 }
                                 when {
                                     child != null -> {
-                                        EntryText(entry.groupStatus(hierarchy!!.all, PlannerDay.current()), 14, EntryMuted)
-                                        GroupBar(entry.groupPercent(hierarchy.all,PlannerDay.current()),tint)
+                                        val descendants = hierarchy!!.index.children(entry)
+                                        val day = planner?.day ?: PlannerDay.current()
+                                        EntryText(entry.statusFromChildren(descendants,day), 14, EntryMuted)
+                                        GroupBar(entry.percentFromChildren(descendants,day),tint)
                                     }
                                     entry.inInbox -> EntryText(entry.type.label, 13, tint)
                                     entry.isArchived -> EntryText(listOfNotNull(entry.properties[EntryField.ARCHIVE_REASON],

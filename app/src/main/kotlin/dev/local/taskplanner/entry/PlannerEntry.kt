@@ -11,7 +11,12 @@ internal data class PlannerEntry(
     val description: String,
     val properties: Map<EntryField, String>,
     val inInbox: Boolean,
-)
+) {
+    // Each edit creates a new entry. Cache the stored value only, never the daily reset.
+    val storedProgress by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        EntryProgress.decode(properties[SUBTASK_PROGRESS])
+    }
+}
 
 internal enum class EntryType(val label: String, val destination: AppDestination) {
     TASK("任务", AppDestination.Tasks),
@@ -100,6 +105,7 @@ internal fun PlannerEntry.withGoalArea(old: PlannerEntry?, goal: PlannerEntry?):
 
 internal class LibraryHierarchy(entries: List<PlannerEntry>) {
     val all = entries
+    val index = EntryIndex(entries)
     private val active = entries.available().filterNot { it.inInbox || it.isArchived }.ordered()
     private val byId = active.associateBy { it.id.toString() }
     private val groups = active.groupBy { parentOf(it)?.id }

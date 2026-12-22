@@ -185,6 +185,7 @@ private fun CourseEntries(course: Course, planner: dev.local.taskplanner.navigat
     val all = planner.entries.orEmpty()
     val active = all.available().filterNot { it.inInbox || it.isArchived }
     val candidates = active.filter { it.type == type }
+    val index = remember(all) { EntryIndex(all) }
     val parentField = requireNotNull(type.parentField)
     val parents = active.filter { it.type.childType == type }
     val label = type.label
@@ -212,7 +213,7 @@ private fun CourseEntries(course: Course, planner: dev.local.taskplanner.navigat
         val status = if (type == EntryType.TASK) {
             val progress = item.progress(planner.day)
             "${progress.marked.values.count { it.status==SubtaskStatus.DONE }}/${progress.count}"
-        } else "${item.groupPercent(all,planner.day)}%"
+        } else "${index.percent(item,planner.day)}%"
         val display=if(type==EntryType.TASK) "${course.shortName}：${item.title}" else item.title
         val due=item.properties[EntryField.DEADLINE]?.toLongOrNull()?.let { " · 截止 "+it.ideaTime() }.orEmpty()
         EntryButton("$display  $status$due" + (parent?.let { " · ${it.title}" } ?: ""),

@@ -20,7 +20,8 @@ internal fun ProjectChecklist(project:PlannerEntry,all:List<PlannerEntry>,planne
     edit:(PlannerEntry)->Unit,enter:(PlannerEntry)->Unit,close:()->Unit) {
     val day=planner.day
     val context=LocalContext.current
-    val children=remember(all,project){project.directChildren(all)}
+    val indexByParent = remember(all) { EntryIndex(all) }
+    val children=remember(all,project){indexByParent.children(project)}
     val progress=remember(project,day){project.progress(day)}
     val slots=remember(progress){progress.marked.entries.associate { it.value.taskId to it.key }}
     val parent=all.find { it.type==EntryType.PROJECT && !it.isArchived && !it.fromHeart && it.id.toString()==project.ownerId }
@@ -52,8 +53,8 @@ internal fun ProjectChecklist(project:PlannerEntry,all:List<PlannerEntry>,planne
                 EntryButton("关闭",close,compact=true)
             }
             EntryText(project.title,19,bold=true)
-            GroupBar(project.groupPercent(all,day))
-            EntryText(project.groupStatus(all,day),14,EntryMuted)
+            GroupBar(project.percentFromChildren(children,day))
+            EntryText(project.statusFromChildren(children,day),14,EntryMuted)
             planner.error?.let { EntryText(it,13,EntryDanger) }
             androidx.compose.runtime.key(project.id) {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
@@ -79,7 +80,7 @@ internal fun ProjectChecklist(project:PlannerEntry,all:List<PlannerEntry>,planne
                                 val label=when {
                                     child.isArchived -> child.archiveGroup
                                     child.fromHeart -> "从心 · 勾选完成整个项目"
-                                    isProject -> "子项目 · ${child.groupPercent(all,day)}%"
+                                    isProject -> "子项目 · ${indexByParent.percent(child,day)}%"
                                     else -> "子任务 · ${state.status.label}"
                                 }
                                 EntryText("$label · 权重 ${child.groupWeight.toString().removeSuffix(".0")}",12,EntryMuted)

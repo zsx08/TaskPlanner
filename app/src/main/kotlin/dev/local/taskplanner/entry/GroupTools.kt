@@ -16,9 +16,6 @@ import dev.local.taskplanner.course.*
 import java.time.*
 import java.util.UUID
 
-internal fun PlannerEntry.onHold(entries:List<PlannerEntry>):Boolean = properties[PROJECT_HOLD]=="是" ||
-    (properties[PROJECT]!=null && entries.any { it.id.toString()==properties[PROJECT] && it.properties[PROJECT_HOLD]=="是" && !it.isArchived })
-
 @Composable internal fun TemporaryReturn(value:String,modifier:Modifier,enabled:Boolean,change:(String)->Unit) {
     fun later(days:Int)=ZonedDateTime.now().plusDays(days.toLong()).withSecond(0).withNano(0).toInstant().toEpochMilli().toString()
     var draft by rememberSaveable { mutableStateOf<String?>(null) }

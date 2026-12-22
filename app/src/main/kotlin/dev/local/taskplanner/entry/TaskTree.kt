@@ -43,12 +43,40 @@ internal fun EntryProgress.split() = count > 1 || marked.values.any {
 }
 
 private fun PlannerEntry.withParts(state: EntryProgress) =
-    if (EntryProgress.decode(properties[SUBTASK_PROGRESS]) == state) this
+    if (storedProgress == state) this
     else copy(properties = properties + (SUBTASK_PROGRESS to state.encode()))
+
+// Local changes only affect connected task branches. Include old and new links so
+// moving or detaching a task updates both parents. Imports and deletions use full repair.
+internal fun reconcileEditedBranches(
+    previous: Map<UUID,PlannerEntry>, edits: List<PlannerEntry>, now: Long,
+): List<PlannerEntry> {
+    if (edits.isEmpty()) return emptyList()
+    val affected = edits.mapTo(hashSetOf()) { it.id.toString() }
+    val queue = ArrayDeque(affected)
+    val edges = mutableMapOf<String,MutableList<String>>()
+    for (row in previous.values.asSequence() + edits.asSequence()) {
+        if (row.type != EntryType.TASK || row.inInbox) continue
+        val parent = row.properties[PROJECT] ?: continue
+        val key = row.id.toString()
+        edges.getOrPut(parent) { mutableListOf() }.add(key)
+        edges.getOrPut(key) { mutableListOf() }.add(parent)
+    }
+    while (queue.isNotEmpty()) {
+        for (key in edges[queue.removeFirst()].orEmpty()) {
+            if (affected.add(key)) queue.add(key)
+        }
+    }
+    val branch = previous.values.filter { it.id.toString() in affected }
+    if (branch.size == previous.size) return reconcileTasks(branch, edits, now)
+    // A detached task can still own a deterministic ID reused by a later split.
+    return reconcileTasks(branch, edits, now, previous.keys)
+}
 
 // Child records own their attributes. The parent's slots store order, dependencies and board placement.
 // Walk iteratively so a leaf checkbox never generates another child by itself.
-internal fun reconcileTasks(previous: List<PlannerEntry>, edits: List<PlannerEntry>, now: Long): List<PlannerEntry> {
+internal fun reconcileTasks(previous: List<PlannerEntry>, edits: List<PlannerEntry>, now: Long,
+                            occupied: Set<UUID> = emptySet()): List<PlannerEntry> {
     val day = PlannerDay.current(now)
     val before = previous.associateBy { it.id.toString() }
     val rows = before.toMutableMap()
@@ -63,9 +91,10 @@ internal fun reconcileTasks(previous: List<PlannerEntry>, edits: List<PlannerEnt
         val p = original.progress(day)
         // Older versions allowed large counters without allocating records.
         if (p.count > 10000) continue
-        val old = before[id]?.progress(day)?.marked?.values.orEmpty().associateBy { it.taskId }
         val children = linked[id].orEmpty().filter { it.id != original.id }
         if (original.type == EntryType.TASK && !p.split() && children.isEmpty()) continue
+        val old = if (id in changed) before[id]?.progress(day)?.marked?.values.orEmpty().associateBy { it.taskId }
+            else emptyMap()
         val slots = mutableListOf<SubtaskProgress>()
         val used = hashSetOf<String>()
         val indices = mutableMapOf<Int,Int>()
@@ -77,7 +106,7 @@ internal fun reconcileTasks(previous: List<PlannerEntry>, edits: List<PlannerEnt
                 if (key == null || key=="new") {
                     val seed = "task/$id/$i"
                     var uuid = UUID.nameUUIDFromBytes(seed.toByteArray())
-                    if (uuid.toString() in rows) uuid = UUID.randomUUID()
+                    if (uuid.toString() in rows || uuid in occupied) uuid = UUID.randomUUID()
                     key = uuid.toString()
                     val leaf = part.copy(name="",note="",depends=null,taskId=null,deployed=false)
                     val props = mapOf(PROJECT to id, SUBTASK_PROGRESS to
@@ -164,8 +193,8 @@ internal fun reconcileTasks(previous: List<PlannerEntry>, edits: List<PlannerEnt
     return rows.values.toList()
 }
 
-internal fun List<PlannerEntry>.boardTaskIds(day: PlannerDay): Set<UUID> {
-    val byId = associateBy { it.id.toString() }
+internal fun List<PlannerEntry>.boardTaskIds(day: PlannerDay, index: EntryIndex = EntryIndex(this)): Set<UUID> {
+    val byId = index.byId
     val slots = mutableMapOf<String,Pair<Boolean,Boolean>>()
     for (item in this) {
         if (item.type!=EntryType.TASK && item.type!=EntryType.PROJECT) continue
@@ -174,16 +203,33 @@ internal fun List<PlannerEntry>.boardTaskIds(day: PlannerDay): Set<UUID> {
             part.taskId?.let { slots[it] = part.deployed to progress.prerequisitesDone(index) }
         }
     }
-    return filter { item ->
-        if (item.type!=EntryType.TASK) return@filter false
-        val own = slots[item.id.toString()]
-        if (own != null && (!own.first || item.achieved(day))) return@filter false
-        var cursor = item
-        var steps = 0
+    val allowed = hashMapOf<String,Boolean>()
+    val path = mutableListOf<String>()
+    fun ready(item: PlannerEntry): Boolean {
+        path.clear()
+        var node = item
+        var result = true
         while (true) {
-            if (++steps > size || slots[cursor.id.toString()]?.second==false || cursor.properties[PROJECT_HOLD]=="是") return@filter false
-            cursor = byId[cursor.properties[PROJECT]] ?: break
+            val key = node.id.toString()
+            // A provisional false blocks cycles without recursion.
+            val known = allowed.putIfAbsent(key,false)
+            if (known != null) { result = known; break }
+            if (slots[key]?.second == false || node.properties[PROJECT_HOLD] == "是") {
+                result = false
+                break
+            }
+            path.add(key)
+            node = byId[node.properties[PROJECT]] ?: break
         }
-        true
-    }.mapTo(hashSetOf()) { it.id }
+        if (result) for (key in path) allowed[key] = true
+        return result
+    }
+    val visible = hashSetOf<UUID>()
+    for (item in this) {
+        if (item.type != EntryType.TASK) continue
+        val own = slots[item.id.toString()]
+        if (own != null && (!own.first || item.achieved(day))) continue
+        if (ready(item)) visible.add(item.id)
+    }
+    return visible
 }

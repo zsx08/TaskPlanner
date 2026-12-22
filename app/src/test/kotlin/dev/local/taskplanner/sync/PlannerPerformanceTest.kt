@@ -39,10 +39,12 @@ class PlannerPerformanceTest {
             val mark = EntryProgress().change(0,SubtaskProgress().toggleCompletion(now),day)
             val edit = leaf.copy(properties=leaf.properties+(SUBTASK_PROGRESS to mark.encode()))
             measure("percent-$n") {
-                assertEquals(0,projects.sumOf { it.groupPercent(all,day) })
+                val index = EntryIndex(all)
+                assertEquals(0,projects.sumOf { index.percent(it,day) })
             }
             measure("edit-$n") {
-                val rows = reconcileTasks(all,listOf(edit),now)
+                val changes = reconcileEditedBranches(all.associateBy { it.id },listOf(edit),now).associateBy { it.id }
+                val rows = all.map { changes[it.id] ?: it }
                 assertEquals(all.size,rows.size)
                 assertEquals(10,rows.first().groupPercent(rows,day))
             }
@@ -79,5 +81,48 @@ class PlannerPerformanceTest {
             assertEquals(table,saved)
             assertTrue(tasks.isEmpty())
         }
+    }
+
+    @Test fun localEditsMatchFullRepairAcrossMovesAndUndo() {
+        val a = row(1,EntryType.PROJECT)
+        val b = row(2,EntryType.PROJECT)
+        val independent = row(3,EntryType.TASK)
+        val child = row(4,EntryType.TASK,a.id)
+        var all = reconcileTasks(emptyList(),listOf(a,b,independent,child),now)
+        fun apply(item: PlannerEntry) {
+            val expected = reconcileTasks(all,listOf(item),now)
+            val result = resolveEntryChanges(all.asReversed(),listOf(item),now)
+            assertEquals(expected,result.entries.asReversed())
+            assertTrue(result.writes.none { it.id == independent.id })
+            val index = EntryIndex(expected)
+            for (group in expected.filter { it.type == EntryType.PROJECT }) {
+                assertEquals(group.directChildren(expected),index.children(group))
+                assertEquals(group.groupPercent(expected,day),index.percent(group,day))
+            }
+            all = expected
+        }
+        val moved = child.copy(properties=child.properties+(PROJECT to b.id.toString()))
+        apply(moved)
+        apply(child)
+        apply(child.copy(properties=child.properties+(SUBTASK_PROGRESS to EntryProgress(3).encode())))
+        val split = all.single { it.id == child.id }
+        val mark = split.progress(day).marked.getValue(1).toggleCompletion(now)
+        apply(split.copy(properties=split.properties+(SUBTASK_PROGRESS to split.progress(day).change(1,mark,day).encode())))
+        apply(split)
+        apply(child)
+        assertTrue(resolveEntryChanges(all,listOf(independent),now).writes.isEmpty())
+    }
+
+    @Test fun cachedProgressStaysLocalToItsVersionAndDate() {
+        val initial = row(1,EntryType.TASK)
+        val checked = EntryProgress().change(0,SubtaskProgress().toggleCompletion(now),day)
+        val saved = initial.copy(properties=mapOf(SUBTASK_PROGRESS to checked.encode()))
+        val routine = saved.copy(type=EntryType.ROUTINE)
+        val tomorrow = PlannerDay.current(day.end)
+        assertFalse(initial.progress(day).finished)
+        assertTrue(saved.progress(tomorrow).finished)
+        assertTrue(routine.progress(day).finished)
+        assertFalse(routine.progress(tomorrow).finished)
+        assertTrue(routine.progress(day).finished)
     }
 }

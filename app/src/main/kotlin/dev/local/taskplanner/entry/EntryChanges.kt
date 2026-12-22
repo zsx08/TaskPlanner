@@ -30,9 +30,11 @@ internal fun resolveEntryChanges(
         writes[record.id] = changed
         due.add(changed)
     }
-    for (item in reconcileTasks(previous.values.toList(),writes.values.toList(),now)) {
-        if (previous[item.id] != item) writes[item.id] = item
+    val resolved = if (changes.isEmpty()) reconcileTasks(previous.values.toList(),writes.values.toList(),now)
+        else reconcileEditedBranches(previous,writes.values.toList(),now)
+    for (item in resolved) {
+        if (previous[item.id] != item) writes[item.id] = item else writes.remove(item.id)
+        records[item.id] = item
     }
-    records.putAll(writes)
     return EntryChanges(records.values.toList().asReversed(),writes.values.toList(),due)
 }

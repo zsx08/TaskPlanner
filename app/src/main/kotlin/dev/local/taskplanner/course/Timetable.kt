@@ -135,7 +135,12 @@ internal data class Timetable(
     val terms: Map<String, TermDates> = emptyMap(),
     val holidayOverrides: Map<String, String> = emptyMap(),
 ) {
-    fun ranges() = mapOf("main" to TermDates(start,end)) + terms
+    private val termRanges by lazy { mapOf("main" to TermDates(start,end)) + terms }
+    private val weekSets by lazy { courses.map { it.weeks }.distinct().associateWith(::parseWeeks) }
+    private val byWeekday by lazy {
+        (1..7).associateWith { day -> courses.filter { it.weekday == day || it.exams.isNotEmpty() } }
+    }
+    fun ranges() = termRanges
     fun setTerm(id: String, dates: TermDates) = if (id == "main") copy(start = dates.start, end = dates.end)
         else copy(terms = terms + (id to dates))
     fun toggle(key: String, today: LocalDate): Timetable {
@@ -185,9 +190,10 @@ internal data class Timetable(
         return "$name：$task"
     }
 
-    fun assignmentsOn(today: LocalDate, includePendingTasks: Boolean = false): List<AssignedWork> {
+    fun assignmentsOn(today: LocalDate, forTaskGeneration: Boolean = false): List<AssignedWork> {
         val result = linkedMapOf<String, AssignedWork>()
         fun include(item: AssignedWork) {
+            if (forTaskGeneration && !item.isCustomTask) return
             if(item.date>today || "${item.key}/issued" in extras) return
             if (item.isCustomTask && item.courseId != null && item.key !in work && item.key !in carried) {
                 val from = extras["${item.courseId}/${item.key.substringAfterLast('/')}/taskFrom"]
@@ -202,18 +208,17 @@ internal data class Timetable(
             val target = adjustments[origin]?.target.orEmpty()
             if (target != "cancel") include(AssignedWork(key, LocalDate.parse(target.ifBlank { origin.substringAfter('/') }), title))
         }
-        val termRanges=ranges()
         for(course in courses) {
             val range=termRanges[course.termId] ?: continue
             val monday=range.start.minusDays(range.start.dayOfWeek.value-1L)
             for(task in course.tasks.filter { !it.isHomework && it.fixedWeekday in 1..7 }) {
-                val weeks=parseWeeks(course.weeks)
+                val weeks=weekSets.getValue(course.weeks)
                 var day=monday.plusDays(task.fixedWeekday-1L)
                 for(week in 1..54) {
                     if(day>today || day>range.end) break
                     if(day>=range.start && week in weeks) {
                         val key="weekly/$day/${task.id}"
-                        if(includePendingTasks || day==today || task.deadline!=null || key in work)
+                        if(forTaskGeneration || day==today || task.deadline!=null || key in work)
                             include(AssignedWork(key,day,task.title(course.name),task.deadline?.on(day),course.id))
                     }
                     day=day.plusWeeks(1)
@@ -232,15 +237,20 @@ internal data class Timetable(
             }
         }
         for (date in dates) {
-            for (lesson in lessonsOn(date)) for (task in lesson.assignments(hasHomework(lesson))) {
+            for (lesson in lessonsOn(date)) {
+                if (lesson.exam) continue
+                val tasks = if (forTaskGeneration) lesson.course.tasks.filter { !it.isHomework && it.fixedWeekday == 0 }
+                    else lesson.assignments(hasHomework(lesson))
+                for (task in tasks) {
                 val due = task.dateFor(date)
                 val from = when (task.id) {
                     "review" -> lesson.course.reviewFrom
                     "homework" -> ""
-                    else -> if (includePendingTasks || due == today || task.deadline!=null || "${lesson.key}/${task.id}" in work) "" else continue
+                    else -> if (forTaskGeneration || due == today || task.deadline!=null || "${lesson.key}/${task.id}" in work) "" else continue
                 }
                 if (from.isNotEmpty() && date < LocalDate.parse(from)) continue
                 include(AssignedWork("${lesson.key}/${task.id}", due, task.title(lesson.course.name),task.deadline?.on(due),lesson.course.id))
+                }
             }
         }
         for (item in result.values.toList()) {
@@ -257,7 +267,7 @@ internal data class Timetable(
                 include(AssignedWork(previous,next,"${course.name} · 第${i+2}次复习"))
             }
         }
-        return result.values.filter { includePendingTasks || it.date==today || it.isReview || it.key.endsWith("/homework") || it.deadline!=null || it.key in carried }
+        return result.values.filter { forTaskGeneration || it.date==today || it.isReview || it.key.endsWith("/homework") || it.deadline!=null || it.key in carried }
             .filter { it.date==today || it.key !in completed || checkedOn[it.key]==today.toString() }
             .filterNot { WorkState.decode(work[it.key]).cancelled }
             .sortedWith(compareBy<AssignedWork> { it.key in completed }.thenBy { it.date })
@@ -361,7 +371,7 @@ internal data class Timetable(
         }
         val shown=hashSetOf<String>()
         return buildList {
-            for (course in courses) {
+            for (course in byWeekday.getValue(date.dayOfWeek.value)) {
                 for(exam in course.exams) if(exam.date==date.toString() && shown.add(exam.id)) {
                     add(Lesson(course.copy(name = "${course.name} · ${exam.name}", location = exam.room,
                         customStart = exam.start, customEnd = exam.end), date, examId = exam.id))
@@ -370,7 +380,7 @@ internal data class Timetable(
                 if (date !in range.start..range.end || course.weekday != date.dayOfWeek.value || holiday) continue
                 val monday = range.start.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
                 val week = ((date.toEpochDay() - monday.toEpochDay()) / 7).toInt() + 1
-                if (week !in parseWeeks(course.weeks)) continue
+                if (week !in weekSets.getValue(course.weeks)) continue
                 val lesson = Lesson(course, date)
                 val change = adjustments[lesson.key]
                 if (change == null) add(lesson)

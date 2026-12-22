@@ -139,6 +139,7 @@ internal fun PlannerBoard(
     onSubtask: (UUID, Int, Boolean) -> Unit,
 ) {
     val active = remember(entries) { entries.available().filter { !it.inInbox && !it.isArchived } }
+    val index = remember(active) { EntryIndex(active) }
     val schedule = remember(active, day, timetable) { scheduleFor(day.start.localDate(), active, timetable) }
     val scheduledToday = schedule.mapNotNullTo(hashSetOf()) { it.entry?.id }
     fun courseRow(key: String, title: String, time: String? = null) = BoardRow(
@@ -184,9 +185,12 @@ internal fun PlannerBoard(
     val daily = active.filter { it.isDaily && Routine(it.properties).due(day.start.localDate()) }.map {
         if(it.properties[EntryField.INTEREST]=="是") BoardRow(it).copy(title="兴趣 · "+it.title) else BoardRow(it)
     }
-    val projects = remember(active,entries,day) { active.boardProjects().map { project->
-        BoardRow(project).copy(percent=if(project.fromHeart) null else project.groupPercent(entries,day))
-    } }
+    val projects = remember(active,entries,day) {
+        val all = EntryIndex(entries)
+        active.boardProjects(index).map { project ->
+            BoardRow(project).copy(percent=if(project.fromHeart) null else all.percent(project,day))
+        }
+    }
     var detailId by rememberSaveable { mutableStateOf<String?>(null) }
     val openBoardItem:(PlannerEntry)->Unit = { item ->
         if(item.type==EntryType.PROJECT && !item.fromHeart) detailId=item.id.toString()
@@ -199,7 +203,7 @@ internal fun PlannerBoard(
         LaunchedEffect(detailId) { detailId=null }
     }
     val taskTime=boardTime(active)
-    val (today, other) = boardTasks(active, day, scheduledToday, taskTime)
+    val (today, other) = boardTasks(active, day, scheduledToday, taskTime,index)
 
     val layout = LocalPlannerLayout.current
     val date = day.start.localDate()
@@ -207,7 +211,7 @@ internal fun PlannerBoard(
     val landscape = layout.wide
     val columns = if (landscape) .36f else .5f
     fun taskRow(item:PlannerEntry):BoardRow {
-        val parent=item.properties[EntryField.PROJECT]?.let { id -> active.find { it.id.toString()==id } }
+        val parent=index.byId[item.properties[EntryField.PROJECT]]
         if(parent!=null && item.type==EntryType.TASK) return BoardRow(item).copy(title="${parent.title}：${item.title}")
         val ref=item.properties[EntryField.COURSE] ?: return BoardRow(item)
         val course=timetable?.courses?.find { it.owns(ref) } ?: return BoardRow(item)
@@ -269,7 +273,7 @@ internal fun PlannerBoard(
     fun displayed(label:String)=arranged[label].orEmpty()
 
     val planProjects=(displayed("项目").mapNotNull { it.entry } + active.filter { it.type==EntryType.PROJECT }).distinctBy { it.id }
-    val projectSteps=projectPlanTasks(planProjects,active,day,taskTime).map(::taskRow)
+    val projectSteps=projectPlanTasks(planProjects,active,day,taskTime,index).map(::taskRow)
     val savedKeys=remember(timetable,date){ timetable?.planKeys(date).orEmpty() }
     val choices=buildList {
         fun collect(label:String,rows:List<BoardRow>) {

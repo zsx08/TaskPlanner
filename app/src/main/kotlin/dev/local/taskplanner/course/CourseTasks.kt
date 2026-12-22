@@ -22,8 +22,8 @@ internal fun Timetable.issueCourseTasks(today: LocalDate, previous: Timetable = 
     val tasks = mutableListOf<PlannerEntry>()
     val planKey = "dailyPlan/$today"
     val plan = extras[planKey]?.let { runCatching { JSONArray(it) }.getOrNull() }
-    val initialized = copy(extras=metadata.toMap())
-    for (item in initialized.assignmentsOn(today, includePendingTasks = true)) {
+    val initialized = if (metadata.size == extras.size) this else copy(extras=metadata.toMap())
+    for (item in initialized.assignmentsOn(today, forTaskGeneration = true)) {
         if (!item.isCustomTask || item.key in completed) continue
         val owner = item.courseId ?: item.key.substringBefore('/')
         val taskId = item.key.substringAfterLast('/')
@@ -51,5 +51,5 @@ internal fun Timetable.issueCourseTasks(today: LocalDate, previous: Timetable = 
         }
     }
     if (plan != null && tasks.isNotEmpty()) metadata[planKey] = plan.toString()
-    return copy(extras=metadata) to tasks
+    return (if (metadata == extras) this else copy(extras=metadata)) to tasks
 }

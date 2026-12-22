@@ -206,7 +206,7 @@ internal fun PlannerEntry.toggleProjectDay(day:PlannerDay):PlannerEntry {
 internal fun PlannerEntry.progress(day: PlannerDay): EntryProgress = when {
     fromHeart -> EntryProgress()
     type==EntryType.PROJECT && properties[EntryField.SUBTASK_PROGRESS].isNullOrBlank() -> EntryProgress(0)
-    else -> EntryProgress.decode(properties[EntryField.SUBTASK_PROGRESS]).forDay(day, isDaily)
+    else -> storedProgress.forDay(day, isDaily)
 }
 
 internal fun PlannerEntry.timeBlocks(): List<TaskTimeBlock> = readSchedule(properties[EntryField.TIME_BLOCKS])

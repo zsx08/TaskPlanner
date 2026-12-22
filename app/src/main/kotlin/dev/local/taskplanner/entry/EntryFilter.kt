@@ -42,13 +42,15 @@ internal fun EntryFilter.applyTo(entries: List<PlannerEntry>, selectedValue: Str
     val weekStart = week.timeInMillis
     week.add(Calendar.DAY_OF_MONTH, 7)
     val weekEnd = week.timeInMillis
+    val index = EntryIndex(entries)
+    val hideHeld = this == EntryFilter.ACTIVE_PROJECTS || this == EntryFilter.NEXT_ACTIONS || this == EntryFilter.TODAY
     val matches = entries.available(now).filter { entry ->
         when (this) {
             EntryFilter.GLOBAL -> true
             EntryFilter.INBOX -> entry.inInbox
             EntryFilter.HISTORY -> !entry.inInbox && entry.isArchived
             else -> !entry.inInbox && !entry.isArchived &&
-                (this !in listOf(EntryFilter.ACTIVE_PROJECTS,EntryFilter.NEXT_ACTIONS,EntryFilter.TODAY) || !entry.onHold(entries)) &&
+                (!hideHeld || !index.onHold(entry)) &&
                 matchesActive(entry, selectedValue, now, day, weekStart, weekEnd)
         }
     }

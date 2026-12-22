@@ -118,8 +118,9 @@ internal fun report(data:PlannerData,a:LocalDate,b:LocalDate):ReviewNumbers {
         }
     }
     EntryText("目标进展 · 当前",16,bold=true)
+    val index = remember(data.entries) { EntryIndex(data.entries) }
     for(g in data.entries.filter { !it.inInbox && !it.isArchived && it.type==EntryType.GOAL })
-        EntryText(g.title+"  ${g.groupPercent(data.entries,planner.day)}%",14)
+        EntryText(g.title+"  ${index.percent(g,planner.day)}%",14)
     EntryText("例行与兴趣记录",16,bold=true)
     for(e in data.entries.filter { it.isDaily && !it.inInbox }) EntryText(e.title+"  "+Routine(e.properties).rate(a,b),14)
     val backlog=remember(table,planner.day){ table.assignmentsOn(LocalDate.now()).count{it.key !in table.completed} }
