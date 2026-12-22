@@ -42,6 +42,8 @@ import java.util.UUID
 internal fun ProgressEditor(
     progress: EntryProgress,
     collapseDetails:Boolean,
+    project:Boolean,
+    openTask: ((Int)->Unit)?,
     reorder: (EntryProgress) -> Unit,
     onChange: (Int, SubtaskProgress) -> Unit,
 ) {
@@ -58,6 +60,25 @@ internal fun ProgressEditor(
         }
         EntryText("子任务 ${index + 1} · ${subtask.status.label}", size = 14, color = EntryMuted)
         subtask.completedAt?.let { EntryText("完成于 ${it.ideaTime()}",13,EntryAccent) }
+        if (openTask != null) {
+            if (!project && !progress.split()) {
+                EntryButton("拆分为子任务", { onChange(index,subtask.copy(taskId="new")) })
+                EntryText("当前方框代表任务本身。拆分后可逐个编辑子任务。",13,EntryMuted)
+            } else {
+                EntryButton(if(subtask.deployed) "✓ 已部署到任务区 · 点击撤回" else "部署到任务区", {
+                    onChange(index,subtask.copy(deployed=!subtask.deployed))
+                }, filled=subtask.deployed)
+                EntryButton("保存并编辑此子任务", { openTask(index) })
+            }
+        }
+        if ((project || openTask!=null) && subtask.status != SubtaskStatus.STOPPED) {
+            val done = subtask.status == SubtaskStatus.DONE
+            val allowed = done || progress.prerequisitesDone(index)
+            EntryButton(if (done) "撤销完成" else "标记完成", {
+                onChange(index, subtask.toggleCompletion(System.currentTimeMillis()))
+            }, filled = !done, enabled = allowed)
+            if (!allowed) EntryText("请先完成前置子任务", 13, EntryMuted)
+        }
         var expanded by rememberSaveable(index) { mutableStateOf(false) }
         if(collapseDetails) EntryButton(if(expanded) "收起名称与备注" else "展开名称与备注",{expanded=!expanded})
         if(!collapseDetails || expanded) {

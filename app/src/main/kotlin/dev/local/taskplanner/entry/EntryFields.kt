@@ -25,6 +25,8 @@ internal enum class EntryField(
     SEQUENCE("顺承项目"),
     RETURN_AT("暂回想法库至"),
     INTEREST("兴趣 · 可自由跳过", FieldKind.CHOICE, options("是","否")),
+    SUPER_GOAL("上属目标", FieldKind.GOAL),
+    SUPER_PROJECT("上属项目", FieldKind.PROJECT),
     GOAL("关联目标", FieldKind.GOAL, advanced = true),
     PROJECT("关联项目", FieldKind.PROJECT, advanced = true),
     OUTCOME("预期成果", FieldKind.NOTES),
@@ -88,6 +90,7 @@ internal enum class EntryField(
     PROJECT_HOLD("暂停项目", FieldKind.CHOICE, options("是","否"),advanced=true),
     TOUCHED("最近推进"),
     HEART("从心",FieldKind.CHOICE,options("是","否")),
+    HIDE_BOARD("在视图中隐藏项目"),
     HEART_LOG("从心每日记录"),
 }
 
@@ -95,7 +98,7 @@ internal fun EntryType.fields(): List<EntryField> =
     when (this) {
         EntryType.EVENT -> listOf(LOCATION, AREA, PROJECT, REFERENCES)
         EntryType.TASK -> listOf(
-            AREA, PROJECT, WILLINGNESS, IMPORTANCE, URGENCY, PRIORITY,
+            AREA, WILLINGNESS, IMPORTANCE, URGENCY, PRIORITY,
             TIME_KIND, DEADLINE, PLAN_DATE, EARLIEST_START, START_CONDITION, READY, QUICK,
             ENERGY, CONTEXT, DEPENDENCIES,
             REFERENCES, NEXT_ACTION, COMPLETION_CRITERIA,
@@ -104,9 +107,9 @@ internal fun EntryType.fields(): List<EntryField> =
             COMMITMENT, EXPECTED_START, WILLINGNESS, AREA,
             IDEA_REASON, START_CONDITION, READY, VALUE, COST, FEASIBILITY,
         )
-        EntryType.GOAL -> listOf(AREA, WILLINGNESS, OUTCOME, COMPLETION_CRITERIA, DEADLINE, BEGIN,TARGET,AMOUNT,UNIT,MILESTONES)
+        EntryType.GOAL -> listOf(SUPER_GOAL, AREA, WILLINGNESS, OUTCOME, COMPLETION_CRITERIA, DEADLINE, BEGIN,TARGET,AMOUNT,UNIT,MILESTONES)
         EntryType.PROJECT -> listOf(
-            HEART, GOAL, AREA, WILLINGNESS, OUTCOME, MILESTONES, NEXT_ACTION, COMPLETION_CRITERIA,
+            HEART, SUPER_PROJECT, GOAL, AREA, WILLINGNESS, OUTCOME, MILESTONES, NEXT_ACTION, COMPLETION_CRITERIA,
             DEADLINE, REFERENCES,BEGIN,PROJECT_LOG,PROJECT_HOLD,
         )
         EntryType.ROUTINE -> listOf(
@@ -115,7 +118,6 @@ internal fun EntryType.fields(): List<EntryField> =
         )
     } + buildList {
         if(this@fields==EntryType.TASK || this@fields==EntryType.PROJECT) add(COURSE)
-        if(this@fields==EntryType.TASK) add(WEIGHT)
         if(this@fields in listOf(EntryType.GOAL,EntryType.ROUTINE,EntryType.IDEA)) add(REFERENCES)
         if(this@fields.hasSchedule) add(SLOT_ALERT)
         if(this@fields==EntryType.ROUTINE) add(ROUTINE_ALERT)

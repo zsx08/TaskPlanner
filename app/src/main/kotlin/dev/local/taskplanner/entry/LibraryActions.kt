@@ -18,6 +18,7 @@ import java.util.UUID
 
 internal fun PlannerEntry.duplicate(): PlannerEntry {
     val fields = properties.toMutableMap()
+    if(type==EntryType.TASK) fields.remove(EntryField.PROJECT)
     for (field in listOf(EntryField.ARCHIVE_REASON, EntryField.ARCHIVED_AT, EntryField.HISTORY_LOG, EntryField.EXECUTION,
         EntryField.ROUTINE_LOG, EntryField.HEART_LOG, EntryField.SOURCE_ID, EntryField.RESULT_ID, EntryField.PLAN_DUE, EntryField.RETURN_AT, EntryField.SEQUENCE, EntryField.ORDER))
         fields.remove(field)
@@ -41,8 +42,15 @@ internal fun Actions(planner: PlannerState, list: List<PlannerEntry>, selected: 
         EntryButton(if (selected.size == list.size) "清空" else "全选", {
             choose(if (selected.size == list.size) emptySet() else list.map { it.id }.toSet())
         })
-        EntryButton("复制", { planner.batch(current.map { it.duplicate() }); close() }, enabled = allowed)
-        if (current.all { it.type.parentField != null && !it.inInbox } && current.isNotEmpty()) {
+        EntryButton("复制", {
+            planner.batch(current.flatMap { item ->
+                if (item.type==EntryType.TASK || item.type==EntryType.PROJECT)
+                    instantiate(captureTemplate(item,planner.entries.orEmpty()),item.title+" · 副本",copyDetails=true)
+                else listOf(item.duplicate())
+            })
+            close()
+        }, enabled = allowed)
+        if (current.all { it.type==EntryType.PROJECT && !it.inInbox } && current.isNotEmpty()) {
             EntryButton("移动", {
                 val targets = planner.entries.orEmpty().filter { !it.isArchived && !it.inInbox && it.type.childType == current.first().type }
                 AlertDialog.Builder(context).setTitle("移动 ${current.size} 条")

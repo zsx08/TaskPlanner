@@ -103,7 +103,7 @@ private fun PlannerScreens(planner: PlannerState) {
                     scheduleDate = editor.scheduleDate,
                     newIdea = editor.newIdea, converting = editor.converting != null, onReturn = planner::returnToCandidates,
                     error = planner.error, onClose = planner::closeEditor, onDelete = planner::delete,
-                    onSave = planner::save,
+                    onSave = { planner.save(it) }, onSaveAndOpen = planner::save,
                     onRestore = planner::restore, onFinishGroup = planner::finishGroup,
                 )
             }

@@ -135,6 +135,7 @@ internal class LocalReplica(private val context: Context) {
                     store.setSyncValue("pendingEdits", "{}")
                 }
             }
+            courseStore.refresh()
             val refreshed = IdeaReminders.sync(context)
             PlannerData(refreshed, store.options(), courseStore.read(store))
         }

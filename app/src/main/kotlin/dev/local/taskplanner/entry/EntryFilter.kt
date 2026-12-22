@@ -120,7 +120,7 @@ private fun PlannerEntry.isCompleted(day: PlannerDay): Boolean {
 internal fun PlannerEntry.hasUnfinishedWork(day: PlannerDay): Boolean {
     if (properties[EXECUTION] == ExecutionStatus.COMPLETED.name) return false
     val states = progress(day)
-    return states.marked.size < states.count ||
+    return states.count==0 || states.marked.size < states.count ||
         states.marked.values.any { it.status == SubtaskStatus.OPEN || it.status == SubtaskStatus.WAITING }
 }
 

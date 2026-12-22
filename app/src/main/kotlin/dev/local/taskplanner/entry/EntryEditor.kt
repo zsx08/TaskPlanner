@@ -81,15 +81,21 @@ internal fun EntryEditor(
     onRestore: (PlannerEntry) -> Unit,
     onFinishGroup: (PlannerEntry) -> Unit,
     onSave: (PlannerEntry) -> Unit,
+    onSaveAndOpen: (PlannerEntry,Int) -> Unit,
 ) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     val id = rememberSaveable { existing?.id?.toString() ?: UUID.randomUUID().toString() }
     var title by rememberSaveable { mutableStateOf(existing?.title ?: shared.lineSequence().firstOrNull().orEmpty().take(80)) }
     var description by rememberSaveable { mutableStateOf(existing?.description ?: if(shared==title) "" else shared) }
+    val fixedParentField=when(parent?.type) {
+        EntryType.PROJECT -> EntryField.SUPER_PROJECT
+        EntryType.GOAL -> EntryField.GOAL
+        else -> null
+    }
     var type by rememberSaveable {
         mutableStateOf(existing?.type ?: when {
-            parent != null -> requireNotNull(parent.type.childType)
+            parent != null -> EntryType.PROJECT
             newIdea -> EntryType.IDEA
             initialType != null -> initialType
             scheduleDate != null -> EntryType.EVENT
@@ -98,7 +104,7 @@ internal fun EntryEditor(
     }
     var values by rememberSaveable {
         val initial = HashMap(existing?.properties.orEmpty().mapKeys { it.key.name })
-        if (parent != null) initial[requireNotNull(type.parentField).name] = parent.id.toString()
+        if (parent != null) initial[requireNotNull(fixedParentField).name] = parent.id.toString()
         if (parent?.type == EntryType.GOAL) {
             initial[EntryField.AREA.name]=parent.properties[EntryField.AREA].orEmpty()
             initial[EntryField.AREA_MODE.name]="inherit"
@@ -112,7 +118,11 @@ internal fun EntryEditor(
     val inLibrary = existing?.inInbox == false && !converting
     val storedProgress = existing?.properties?.get(EntryField.SUBTASK_PROGRESS)
     var progressJson by rememberSaveable { mutableStateOf(storedProgress.orEmpty()) }
-    var countText by rememberSaveable { mutableStateOf(EntryProgress.decode(storedProgress).count.toString()) }
+    val minimumCount=if(type==EntryType.PROJECT) 0 else 1
+    var countText by rememberSaveable(type) {
+        mutableStateOf(if(existing?.type==type && !storedProgress.isNullOrBlank())
+            EntryProgress.decode(storedProgress).count.toString() else minimumCount.toString())
+    }
     val inputDate = rememberSaveable { scheduleDate ?: LocalDate.now() }
     val savedSlots = remember(existing) {
         if (existing?.inInbox == false) readSchedule(existing.properties[EntryField.TIME_BLOCKS]).map { it.id }.toSet()
@@ -136,7 +146,7 @@ internal fun EntryEditor(
         scheduleJson=next.encodeSchedule()
     }
     val progress = remember(progressJson) { EntryProgress.decode(progressJson) }
-    val previewCount = countText.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    val previewCount = countText.toIntOrNull()?.coerceAtLeast(minimumCount) ?: minimumCount
     val daily = type == EntryType.ROUTINE
     val fields = type.fields()
     val plan = type == EntryType.IDEA && values[EntryField.COMMITMENT.name] == IdeaStage.PLAN.name
@@ -144,9 +154,16 @@ internal fun EntryEditor(
     val visibleFields = fields.filterNot {
         it==EntryField.HEART || it==EntryField.DEADLINE ||
         it == EntryField.COURSE || it == EntryField.URGENCY || (it == EntryField.EXPECTED_START && !plan) ||
-            (parent != null && it == type.parentField)
+            it == fixedParentField
     }
     val (advancedFields, basicFields) = visibleFields.partition { it.advanced || (!inLibrary && it in IntakeAdvancedFields) }
+    val weighted = when(type) {
+        EntryType.PROJECT -> !values[EntryField.SUPER_PROJECT.name].isNullOrBlank()
+        EntryType.TASK -> existing?.properties?.get(EntryField.PROJECT)?.let { id ->
+            entries.any { it.type==EntryType.PROJECT && it.id.toString()==id }
+        } == true
+        else -> false
+    }
 
     fun formState() = listOf(title, description, type, values, progressJson, countText, scheduleJson, drafts)
     val initialForm = rememberSaveable { ArrayList(formState()) }
@@ -155,7 +172,7 @@ internal fun EntryEditor(
         else AlertDialog.Builder(context).setTitle("放弃未保存的修改？")
             .setNegativeButton("继续编辑", null).setPositiveButton("放弃") { _, _ -> onClose() }.show()
     }
-    fun submit(inInbox: Boolean, confirmed: Boolean = false, finish:Boolean=false) {
+    fun submit(inInbox: Boolean, confirmed: Boolean = false, finish:Boolean=false, openIndex:Int?=null) {
         formError = null
         if (title.isBlank()) {
             missingTitle = true
@@ -167,7 +184,12 @@ internal fun EntryEditor(
             formError = "请选择未来的计划提醒时间。"
             return
         }
-        val count = countText.ifEmpty { "1" }.toIntOrNull()
+        val count = countText.ifEmpty { minimumCount.toString() }.toIntOrNull()
+        if(weighted && !values[EntryField.WEIGHT.name].isNullOrBlank() &&
+            values[EntryField.WEIGHT.name]?.toDoubleOrNull()?.let { it.isFinite() && it>0 } != true) {
+            formError="项目内权重请填写正数，留空默认为 1。"
+            return
+        }
         if(!inInbox && type==EntryType.GOAL && listOf(EntryField.TARGET,EntryField.AMOUNT).any { f->
             val v=values[f.name].orEmpty()
             v.isNotBlank() && v.toDoubleOrNull()?.let { it.isFinite() && (it>0 || it==0.0 && f==EntryField.AMOUNT) }!=true
@@ -175,17 +197,16 @@ internal fun EntryEditor(
             formError="目标值应大于零，当前值可从零开始"
             return
         }
-        if(!inInbox && type==EntryType.TASK && !values[EntryField.WEIGHT.name].isNullOrBlank() &&
-            values[EntryField.WEIGHT.name]?.toDoubleOrNull()?.let { it.isFinite() && it>0 }!=true) {
-            formError="任务权重请填写正数"
+        if (type in listOf(EntryType.PROJECT,EntryType.TASK) && count != null && count > 10000) {
+            formError = "单次拆分最多支持 10000 个直属子任务。"
             return
         }
         if(!inInbox && propertiesInvalid(values,fields,type)) {
             formError="检查结束日期、提醒时间（08:00）和提前分钟（0～43200，逗号分隔）"
             return
         }
-        if (type.hasProgress && !heart && (count == null || count < 1)) {
-            formError = "子任务数至少为 1。"
+        if (type.hasProgress && !heart && (count == null || count < minimumCount)) {
+            formError = "子任务数至少为 $minimumCount。"
             return
         }
         if (type.hasSchedule && slots.any { it.invalidInput(drafts) }) {
@@ -200,11 +221,11 @@ internal fun EntryEditor(
                 add("更改分类会移除原分类专属属性，原下属可能成为独立条目。")
             if (count != null && type.hasProgress && (progress.marked.keys +
                     EntryProgress.decode(storedProgress).marked.keys).any { it >= count })
-                add("减少子任务数会移除超出范围的完成、停止或等待记录。")
+                add(if(type==EntryType.PROJECT || type==EntryType.TASK) "超出数量的子任务将移至任务库独立保留。" else "减少子任务数会移除超出范围的完成、停止或等待记录。")
         }
         if (!confirmed && warnings.isNotEmpty()) {
             AlertDialog.Builder(context).setTitle("确认修改？").setMessage(warnings.joinToString("\n"))
-                .setNegativeButton("返回检查", null).setPositiveButton("继续保存") { _, _ -> submit(inInbox, true,finish) }.show()
+                .setNegativeButton("返回检查", null).setPositiveButton("继续保存") { _, _ -> submit(inInbox, true,finish,openIndex) }.show()
             return
         }
         if (!inInbox && ((type == EntryType.EVENT && plannedSlots.isEmpty()) ||
@@ -225,7 +246,7 @@ internal fun EntryEditor(
             if (!plan) properties.remove(EntryField.EXPECTED_START)
             if (plan || properties[EntryField.COMMITMENT] != IdeaStage.CANDIDATE.name) properties.remove(EntryField.PLAN_DUE)
         }
-        if (type.hasProgress && !heart && count != null) {
+        if (type.hasProgress && !heart && count != null && count>0) {
             properties[EntryField.SUBTASK_PROGRESS] = progress.forDay(day, daily).normalized(count, day).encode()
         }
         if (daily) {
@@ -252,7 +273,9 @@ internal fun EntryEditor(
         if (type==EntryType.PROJECT) {
             applyExtra(EntryField.AREA_MODE)
             applyExtra(EntryField.HEART_LOG)
+            applyExtra(EntryField.HIDE_BOARD)
         }
+        if (weighted) applyExtra(EntryField.WEIGHT)
         if (type==EntryType.GOAL) applyExtra(EntryField.SEQUENCE)
         if (inLibrary && existing?.type==type && (type.childType!=null || type==EntryType.TASK)) {
             applyExtra(EntryField.RETURN_AT)
@@ -277,7 +300,7 @@ internal fun EntryEditor(
             properties = properties,
             inInbox = inInbox,
         )
-        if(finish) onFinishGroup(result) else onSave(result)
+        if (openIndex!=null) onSaveAndOpen(result,openIndex) else if(finish) onFinishGroup(result) else onSave(result)
     }
 
     BackHandler { if (!saving) closeForm() }
@@ -323,6 +346,10 @@ internal fun EntryEditor(
                 if(existing?.isArchived!=true) EntryChoiceInput("从心",if(heart) "是" else "否",
                     listOf(FieldChoice("否","否"),FieldChoice("是","是")), { mode ->
                         values=HashMap(values).apply { put(EntryField.HEART.name,mode) }
+                    },optional=false)
+                if(existing!=null && !existing.isArchived) EntryChoiceInput("在视图中隐藏项目",values[EntryField.HIDE_BOARD.name] ?: "否",
+                    listOf(FieldChoice("否","否"),FieldChoice("是","是")), { v ->
+                        values=HashMap(values).apply { put(EntryField.HIDE_BOARD.name,v) }
                     },optional=false)
                 val log=values[EntryField.HEART_LOG.name]
                 if(heart || !log.isNullOrBlank()) {
@@ -381,7 +408,10 @@ internal fun EntryEditor(
                     if(!ddl && parsed.time!=null) scheduleJson=(slots.filterNot { it.empty }+ScheduleSlot(start=parsed.time)).encodeSchedule()
                 })
             }
-            if (parent != null) {
+            val owner = if(type==EntryType.TASK) entries.firstOrNull { it.id.toString()==existing?.properties?.get(EntryField.PROJECT) } else null
+            if (owner!=null) {
+                EntryText("所属${owner.type.label} · ${owner.title}", color=EntryAccent)
+            } else if (parent != null) {
                 EntryText("所属${parent.type.label} · ${parent.title}", color = EntryAccent)
             } else if (!converting && !newIdea && !(inLibrary && existing?.type == EntryType.IDEA)) {
                 EntryChoiceInput(
@@ -396,7 +426,7 @@ internal fun EntryEditor(
             if (existing != null) {
                 EntryLinks(existing, entries)
                 if (inLibrary && !existing.isArchived && existing.type==type && (type.childType!=null || type==EntryType.TASK)) {
-                    if (type==EntryType.GOAL) ProjectSequence(existing.directChildren(entries),values[EntryField.SEQUENCE.name].orEmpty()) {
+                    if (type==EntryType.GOAL) ProjectSequence(existing.directChildren(entries).filter { it.type==EntryType.PROJECT },values[EntryField.SEQUENCE.name].orEmpty()) {
                         values=HashMap(values).apply { put(EntryField.SEQUENCE.name,it) }
                     }
                 }
@@ -410,10 +440,14 @@ internal fun EntryEditor(
                 ScheduleEditor(slots,savedSlots,drafts,inputDate,editTime,changeSlots)
             }
             if (type.hasProgress && !heart && inLibrary) {
-                EntryTextInput("子任务数", countText, { countText = it }, numeric = true)
+                EntryTextInput(if(type==EntryType.PROJECT) "子任务数（可为 0）" else "子任务数", countText, { countText = it }, numeric = true)
+                if(type==EntryType.PROJECT || type==EntryType.TASK)
+                    EntryText("子任务可继续拆分。部署后会单独显示在视图的任务区。",13,EntryMuted)
                 val today = PlannerDay.current()
                 val preview = progress.forDay(today, daily).copy(count = previewCount)
-                ProgressEditor(preview, type==EntryType.TASK, { progressJson = it.encode() }) { index, value ->
+                val openPart: ((Int)->Unit)? = if(type in listOf(EntryType.PROJECT,EntryType.TASK) && existing?.isArchived!=true)
+                    { index -> submit(false,openIndex=index) } else null
+                if(previewCount>0) ProgressEditor(preview, type==EntryType.TASK, type==EntryType.PROJECT, openPart, { progressJson = it.encode() }) { index, value ->
                     progressJson = preview.change(index, value, today).encode()
                 }
             }
@@ -429,7 +463,16 @@ internal fun EntryEditor(
                     }
                 }
             }
-            EditorFields(if (fullEdit) visibleFields else basicFields, values, entries, options, updateFields)
+            val parentChoices = remember(entries, existing, type) {
+                if (existing == null || type.childType == null) entries
+                else {
+                    val blocked = existing.descendants(entries).mapTo(hashSetOf(existing.id)) { it.id }
+                    entries.filterNot { it.id in blocked }
+                }
+            }
+            EditorFields(if (fullEdit) visibleFields else basicFields, values, parentChoices, options, updateFields)
+            if(weighted) EntryTextInput("项目内权重（默认 1）",values[EntryField.WEIGHT.name].orEmpty(),
+                { updateFields(mapOf(EntryField.WEIGHT.name to it)) })
             if (type == EntryType.PROJECT) {
                 val goal=entries.find { it.id.toString()==values[EntryField.GOAL.name] && it.type==EntryType.GOAL }
                 if(goal!=null) {
@@ -472,7 +515,7 @@ internal fun EntryEditor(
                             if (type.hasProgress && !heart) EntryTextInput("子任务数", countText, { countText = it }, numeric = true)
                         }
                         if (type.hasSchedule && !scheduleFirst) ScheduleEditor(slots,savedSlots,drafts,inputDate,editTime,changeSlots)
-                        EditorFields(advancedFields, values, entries, options, updateFields)
+                        EditorFields(advancedFields, values, parentChoices, options, updateFields)
                     }
                 }
             }
@@ -517,16 +560,17 @@ internal fun EntryEditor(
                 }
                 if (existing.type == EntryType.TASK) EntryButton("取消计划", {
                     AlertDialog.Builder(context).setTitle("取消计划？")
-                        .setMessage("将已保存的任务「${existing.title}」标为失败并立即归档，保留任务内容和进度。")
+                        .setMessage("将已保存的任务「${existing.title}」标为失败并连同所有下级任务一起归档，保留任务内容和进度。")
                         .setNegativeButton("保留任务", null)
                         .setPositiveButton("确认归档") { _, _ -> onCancelTask(existing.id) }.show()
                 }, Modifier.weight(1f), compact=true, enabled = !saving)
                 EntryButton("直接删除", {
                     val label = existing.type.label
                     val impact = when (existing.type) {
-                        EntryType.GOAL -> "下属项目将独立显示在项目库，项目内的任务保留。"
-                        EntryType.PROJECT -> "下属任务将独立显示在任务库，关联日程保留。"
-                        else -> "任务的日程和子任务也会删除。"
+                        EntryType.GOAL -> "直属子目标和项目将解除与此目标的关联。"
+                        EntryType.PROJECT -> "直属子项目和任务将解除与此项目的关联，关联日程保留。"
+                        EntryType.TASK -> "任务自身的日程将删除，直属子任务将移至任务库独立保留。"
+                        else -> "该条目的日程也会删除。"
                     }
                     AlertDialog.Builder(context).setTitle("永久删除$label？")
                         .setMessage("将永久删除「${existing.title}」，不会归档，无法恢复。\n\n$impact")

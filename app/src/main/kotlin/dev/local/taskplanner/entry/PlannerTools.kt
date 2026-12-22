@@ -59,7 +59,7 @@ internal fun report(data:PlannerData,a:LocalDate,b:LocalDate):ReviewNumbers {
     val start=a.atMinute(0)
     val end=b.atMinute(1440)
     val day=PlannerDay.current()
-    val stamps=entries.flatMap { EntryProgress.decode(it.properties[SUBTASK_PROGRESS]).marked.values }.mapNotNull { it.completedAt }.filter { it in start until end }
+    val stamps=entries.flatMap { EntryProgress.decode(it.properties[SUBTASK_PROGRESS]).marked.values }.filter { it.taskId==null }.mapNotNull { it.completedAt }.filter { it in start until end }
     val tasks=entries.filter { it.type==EntryType.TASK }
     val finished=tasks.count { e->
         val p=e.progress(day)

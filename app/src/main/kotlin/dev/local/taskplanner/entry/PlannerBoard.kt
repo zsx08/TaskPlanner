@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import dev.local.taskplanner.navigation.PlannerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +56,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -93,12 +97,48 @@ private data class BoardRow(
 private val PlannerEntry.earliestStart: Long?
     get() = properties[EntryField.EARLIEST_START]?.toLongOrNull()
 
+internal fun List<PlannerEntry>.boardProjects():List<PlannerEntry> {
+    val projects=filter { it.type==EntryType.PROJECT && !it.inInbox && !it.isArchived }
+    val parents=projects.filterNot { it.fromHeart }.mapTo(hashSetOf()) { it.id.toString() }
+    return projects.filter { it.ownerId !in parents && !it.boardHidden && !it.onHold(this) }
+}
+
+// A deployed subtask and its project checkbox share a single task UUID.
+internal fun projectPlanTasks(projects:List<PlannerEntry>,active:List<PlannerEntry>,day:PlannerDay,now:Long):List<PlannerEntry> {
+    val byId=active.associateBy { it.id.toString() }
+    return buildList {
+        for(project in projects) {
+            if(project.boardHidden || project.onHold(active)) continue
+            if(project.fromHeart) {
+                add(project)
+                continue
+            }
+            val progress=project.todayProgress(day)
+            for((index,part) in progress.marked.toSortedMap()) {
+                if(part.status==SubtaskStatus.DONE || part.status==SubtaskStatus.STOPPED || !progress.prerequisitesDone(index)) continue
+                val task=byId[part.taskId] ?: continue
+                if(task.type==EntryType.TASK && task.ownerId==project.id.toString() &&
+                    (task.earliestStart ?: Long.MIN_VALUE)<=now && !task.onHold(active)) add(task)
+            }
+        }
+    }
+}
+
+internal fun Timetable.planKeys(date:java.time.LocalDate):List<String> {
+    val raw=extras["dailyPlan/$date"] ?: return emptyList()
+    return runCatching {
+        val array=org.json.JSONArray(raw)
+        List(array.length()) { array.getString(it) }.distinct()
+    }.getOrDefault(emptyList())
+}
+
 internal fun boardTasks(
     active: List<PlannerEntry>, day: PlannerDay, scheduledToday: Set<UUID>, now: Long,
 ): Pair<List<PlannerEntry>, List<PlannerEntry>> {
     val date = day.start.localDate().toString()
+    val visible = active.boardTaskIds(day)
     return active.filter { entry ->
-        entry.type == EntryType.TASK && (entry.earliestStart ?: Long.MIN_VALUE) <= now && !entry.onHold(active)
+        entry.id in visible && (entry.earliestStart ?: Long.MIN_VALUE) <= now && !entry.onHold(active)
     }.partition { entry ->
         entry.id in scheduledToday || entry.properties[EntryField.PLAN_DATE] == date ||
             entry.properties[EntryField.DEADLINE]?.toLongOrNull()?.let(day::contains) == true
@@ -197,11 +237,22 @@ internal fun PlannerBoard(
     val daily = active.filter { it.isDaily && Routine(it.properties).due(day.start.localDate()) }.map {
         if(it.properties[EntryField.INTEREST]=="是") BoardRow(it).copy(title="兴趣 · "+it.title) else BoardRow(it)
     }
-    val projects = active.filter { it.type == EntryType.PROJECT && !it.onHold(entries) }.map { project->
-        val last=(project.directChildren(entries)+project).mapNotNull { it.properties[EntryField.TOUCHED]?.toLongOrNull() }.maxOrNull()
-        BoardRow(project).copy(percent=if(project.fromHeart) null else project.groupPercent(entries,day),time=if(last!=null && last.localDate()<day.start.localDate().minusDays(14)) "已超过两周未推进" else null)
+    val projects = remember(active,entries,day) { active.boardProjects().map { project->
+        BoardRow(project).copy(percent=if(project.fromHeart) null else project.groupPercent(entries,day))
+    } }
+    var detailId by rememberSaveable { mutableStateOf<String?>(null) }
+    val openBoardItem:(PlannerEntry)->Unit = { item ->
+        if(item.type==EntryType.PROJECT && !item.fromHeart) detailId=item.id.toString()
+        else onOpen(item)
     }
-    val (today, other) = boardTasks(active, day, scheduledToday, boardTime(active))
+    val detail=active.firstOrNull { it.type==EntryType.PROJECT && it.id.toString()==detailId }
+    if(detail!=null && !detail.fromHeart) {
+        ProjectChecklist(detail,entries,planner,onOpen,{ detailId=it.id.toString() },{ detailId=null })
+    } else if(detailId!=null) {
+        LaunchedEffect(detailId) { detailId=null }
+    }
+    val taskTime=boardTime(active)
+    val (today, other) = boardTasks(active, day, scheduledToday, taskTime)
 
     val layout = LocalPlannerLayout.current
     val date = day.start.localDate()
@@ -209,6 +260,8 @@ internal fun PlannerBoard(
     val landscape = layout.wide
     val columns = if (landscape) .36f else .5f
     fun taskRow(item:PlannerEntry):BoardRow {
+        val parent=item.properties[EntryField.PROJECT]?.let { id -> active.find { it.id.toString()==id } }
+        if(parent!=null && item.type==EntryType.TASK) return BoardRow(item).copy(title="${parent.title}：${item.title}")
         val ref=item.properties[EntryField.COURSE] ?: return BoardRow(item)
         val course=timetable?.courses?.find { it.owns(ref) } ?: return BoardRow(item)
         return BoardRow(item).copy(title="${course.shortName}：${item.title}")
@@ -223,10 +276,17 @@ internal fun PlannerBoard(
 
     val cards=linkedMapOf("日程" to scheduledRows,"复习" to reviews,
         "每日任务" to daily,"项目" to projects,"其他任务" to otherRows)
-    val decisions=active.filter { it.returned }.map { BoardRow(it) }
+    val decisions=active.filter { it.returned && !it.boardHidden }.map { BoardRow(it) }
     if(decisions.isNotEmpty()) cards["待决策"]=decisions
     for(label in order) if(label !in cards) timetable?.extras?.get(label)?.let { spec ->
-        cards[label]=filterEntries(entries,planner.options,System.currentTimeMillis(),spec).filterNot { it.type==EntryType.GOAL }.map(::taskRow)
+        val projectRows=projects.associateBy { it.entry?.id }
+        cards[label]=filterEntries(entries,planner.options,System.currentTimeMillis(),spec).mapNotNull {
+            when(it.type) {
+                EntryType.PROJECT -> projectRows[it.id]
+                EntryType.GOAL -> null
+                else -> taskRow(it)
+            }
+        }
     }
     var manual by remember(date) {
         mutableStateOf(if(prefs.getString("sortDay","")==date.toString())
@@ -261,10 +321,55 @@ internal fun PlannerBoard(
     }
     fun displayed(label:String)=arranged[label].orEmpty()
 
+    val planProjects=(displayed("项目").mapNotNull { it.entry } + active.filter { it.type==EntryType.PROJECT }).distinctBy { it.id }
+    val projectSteps=projectPlanTasks(planProjects,active,day,taskTime).map(::taskRow)
+    val savedKeys=remember(timetable,date){ timetable?.planKeys(date).orEmpty() }
+    val choices=buildList {
+        fun collect(label:String,rows:List<BoardRow>) {
+            for(row in rows) {
+                val state=row.entry?.todayProgress(day)
+                if(row.completed || state?.stopped==true || state?.partial==true) continue
+                if(state?.finished==true && !(row.entry?.fromHeart==true && row.key in savedKeys)) continue
+                add(PlanChoice(label,row))
+            }
+        }
+        collect("每日任务",displayed("每日任务"))
+        collect("项目子任务",projectSteps)
+        collect("任务",displayed("其他任务"))
+        collect("复习",displayed("复习"))
+    }.distinctBy { it.row.key }
+    val byKey=choices.associateBy { it.row.key }
+    val planned=savedKeys.mapNotNull { byKey[it]?.row }
+    var planning by androidx.compose.runtime.key(day.key) { rememberSaveable { mutableStateOf(false) } }
+    if(planning) DailyPlanDialog(date,choices,savedKeys,busy || timetable==null,error,{ planning=false }) { keys ->
+        planner.extra("dailyPlan/$date",if(keys.isEmpty()) null else org.json.JSONArray(keys).toString()) { planning=false }
+    }
+
+    @Composable
+    fun planSection(modifier:Modifier) {
+        Column(modifier.fillMaxWidth().clickable(onClickLabel="安排今日顺序") { planning=true }) {
+            Row(Modifier.fillMaxWidth().heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                TintedIcon(Mark.Layers,Wash.JOURNAL.ink,30.dp)
+                EntryText("规划",17,bold=true,modifier=Modifier.weight(1f))
+                EntryText(if(planned.isEmpty()) "去安排 ›" else "调整 · ${planned.size} ›",13,Wash.JOURNAL.ink,true)
+            }
+            if(planned.isEmpty()) EntryText(if(choices.isEmpty()) "暂无待办" else "点此安排今天的顺序",13,EntryMuted)
+            else {
+                val numbered=planned.mapIndexed { i,row -> row.copy(title="${i+1}. ${row.title}",editWork={planning=true}) }
+                androidx.compose.runtime.key(date,numbered.map { it.key }) {
+                    BoardList(numbered,Modifier.weight(1f),{it.key},null) { row,width ->
+                        BoardItem(row,day,busy,{planning=true},onSubtask,width)
+                    }
+                }
+            }
+        }
+    }
+
     @Composable
     fun section(label: String, modifier: Modifier, bottom: Int = 0) {
         androidx.compose.runtime.key(label,date) {
-            BoardSection(label, displayed(label), day, busy, onOpen, onSubtask, modifier, bottom,reorder(label))
+            BoardSection(label, displayed(label), day, busy, openBoardItem, onSubtask, modifier, bottom,reorder(label))
         }
     }
 
@@ -285,7 +390,8 @@ internal fun PlannerBoard(
                 LazyColumn(Modifier.weight(1f).padding(horizontal=layout.gutter),verticalArrangement=Arrangement.spacedBy(gap),
                     contentPadding=PaddingValues(bottom=76.dp)) {
                     if(active.any {it.returned}) item { androidx.compose.runtime.key(date) { DecisionPanel(decisionsOrdered,onDecision,Modifier.height(140.dp),reorder("待决策"),onOpen) } }
-                    items(order.chunked(if(landscape) 3 else if(layout.tablet) 2 else 1)) { group->
+                    val groups=order.chunked(if(landscape) 3 else if(layout.tablet) 2 else 1)
+                    items(groups) { group->
                         Row(horizontalArrangement=Arrangement.spacedBy(gap)){
                             for(label in group) {
                                 val id=orientation+label
@@ -294,7 +400,8 @@ internal fun PlannerBoard(
                                 val rows=displayed(label)
                                 val height by animateDpAsState(if(folded) 64.dp else h.dp,
                                     tween(if(folded || h==prefs.getFloat(id,if(layout.tablet) 280f else 195f)) duration(200) else 0),label="panel")
-                                BoardPanel(Modifier.weight(1f).height(height),sectionWash(label)) {
+                                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(gap)) {
+                                BoardPanel(Modifier.fillMaxWidth().height(height),sectionWash(label)) {
                                     BoardTitle(label,rows,folded) {
                                         folded=!folded
                                         prefs.edit().putBoolean(id+"fold",folded).apply()
@@ -303,7 +410,7 @@ internal fun PlannerBoard(
                                         androidx.compose.runtime.key(label,date) {
                                             if(rows.isEmpty()) EntryText("暂无条目",13,EntryMuted,modifier=Modifier.weight(1f))
                                             else BoardList(rows,Modifier.weight(1f),{it.key},reorder(label),open=onOpen) { row,width ->
-                                                BoardItem(row,day,busy,onOpen,onSubtask,width)
+                                                BoardItem(row,day,busy,openBoardItem,onSubtask,width)
                                             }
                                         }
                                         Box(Modifier.fillMaxWidth().height(20.dp).pointerInput(id){
@@ -313,13 +420,20 @@ internal fun PlannerBoard(
                                         },contentAlignment=Alignment.Center){Box(Modifier.size(40.dp,3.dp).background(EntryLine))}
                                     }
                                 }
+                                if(label=="复习") BoardPanel(Modifier.fillMaxWidth(),Wash.JOURNAL) {
+                                    planSection(Modifier.height(if(planned.isEmpty()) 82.dp else 190.dp))
+                                }
+                                }
                             }
                         }
+                    }
+                    if("复习" !in order) item {
+                        BoardPanel(Modifier.fillMaxWidth(),Wash.JOURNAL) { planSection(Modifier.height(180.dp)) }
                     }
                 }
             } else BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 // Small split-screen windows can scroll the board without collapsing its nested lists.
-                val height = maxOf(maxHeight, if (landscape) 360.dp else 452.dp)
+                val height = maxOf(maxHeight, if(decisionsOrdered.isNotEmpty()) 740.dp else 530.dp)
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).height(height)
                     .padding(horizontal = layout.gutter).padding(bottom = gap),
                     verticalArrangement = Arrangement.spacedBy(gap)) {
@@ -343,6 +457,8 @@ internal fun PlannerBoard(
                     Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(gap)) {
                         BoardPanel(Modifier.weight(columns),Wash.STUDY) {
                             section("复习", Modifier.weight(1f))
+                            BoardDivider()
+                            planSection(Modifier.weight(1f))
                             androidx.compose.runtime.key(date) {
                                 DecisionPanel(decisionsOrdered, onDecision, Modifier.weight(1f),reorder("待决策"),onOpen)
                             }
@@ -355,6 +471,155 @@ internal fun PlannerBoard(
             }
         }
         ViewAddButton(Modifier.align(Alignment.BottomEnd).padding(end = layout.gutter + 4.dp, bottom = 12.dp), onAdd)
+    }
+}
+
+@Composable
+private fun ProjectChecklist(project:PlannerEntry,all:List<PlannerEntry>,planner:PlannerState,
+    edit:(PlannerEntry)->Unit,enter:(PlannerEntry)->Unit,close:()->Unit) {
+    val day=planner.day
+    val context=LocalContext.current
+    val children=remember(all,project){project.directChildren(all)}
+    val progress=remember(project,day){project.progress(day)}
+    val slots=remember(progress){progress.marked.entries.associate { it.value.taskId to it.key }}
+    val parent=all.find { it.type==EntryType.PROJECT && !it.isArchived && !it.fromHeart && it.id.toString()==project.ownerId }
+    val visible=remember(children,progress,all) {
+        val available=all.available().mapTo(hashSetOf()) { it.id }
+        children.filter { child ->
+            val index=slots[child.id.toString()]
+            child.id in available && (index==null || progress.prerequisitesDone(index) || child.isArchived)
+        }.sortedBy { slots[it.id.toString()] ?: -1 }
+    }
+    val ready=children.none { !it.isArchived && !it.achieved(day) }
+    fun back() { if(parent==null) close() else enter(parent) }
+    fun checkChild(child:PlannerEntry) {
+        val pending=child.descendants(all).count { !it.achieved(day) }
+        val changes=all.toggleChildProject(child,day)
+        if(pending==0) planner.batch(changes)
+        else android.app.AlertDialog.Builder(context).setTitle("完成「${child.title}」？")
+            .setMessage("还有 $pending 个未完成的下属条目。确认后会一起标为完成并归档。")
+            .setNegativeButton("取消",null).setPositiveButton("一并完成") { _,_ ->
+                if(planner.entries==all) planner.batch(changes)
+            }.show()
+    }
+    Dialog(onDismissRequest=::back,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        Column(Modifier.padding(14.dp).widthIn(max=620.dp).fillMaxWidth().fillMaxHeight(.82f)
+            .background(CardPaper,CardShape).padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                if(parent!=null) EntryButton("返回",::back,compact=true)
+                EntryText("项目进度",18,Wash.PROJECT.ink,true,Modifier.weight(1f))
+                EntryButton("关闭",close,compact=true)
+            }
+            EntryText(project.title,19,bold=true)
+            GroupBar(project.groupPercent(all,day))
+            EntryText(project.groupStatus(all,day),14,EntryMuted)
+            planner.error?.let { EntryText(it,13,EntryDanger) }
+            androidx.compose.runtime.key(project.id) {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    if(visible.isEmpty()) item {
+                        EmptyMessage(if(children.isEmpty()) "可添加子项目，或在编辑中设置子任务数" else "暂无可执行的下属条目")
+                    }
+                    items(visible,key={it.id.toString()}) { child ->
+                        val isProject=child.type==EntryType.PROJECT
+                        val index=slots[child.id.toString()]
+                        val slot=index?.let { progress.marked[it] }
+                        val state=when {
+                            child.achieved(day) -> SubtaskProgress(SubtaskStatus.DONE)
+                            child.isArchived -> SubtaskProgress(SubtaskStatus.STOPPED)
+                            else -> slot ?: SubtaskProgress()
+                        }
+                        Row(Modifier.fillMaxWidth().heightIn(min=62.dp).padding(vertical=6.dp),
+                            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Glyph(if(isProject) Mark.Folder else Mark.Task,20.dp,child.tone.ink)
+                            Column(Modifier.weight(1f).clickable(enabled=!planner.busy) {
+                                if(isProject && !child.isArchived && !child.fromHeart) enter(child) else edit(child)
+                            }) {
+                                EntryText(child.title,16,bold=true)
+                                val label=when {
+                                    child.isArchived -> child.archiveGroup
+                                    child.fromHeart -> "从心 · 勾选完成整个项目"
+                                    isProject -> "子项目 · ${child.groupPercent(all,day)}%"
+                                    else -> "子任务 · ${state.status.label}"
+                                }
+                                EntryText("$label · 权重 ${child.groupWeight.toString().removeSuffix(".0")}",12,EntryMuted)
+                            }
+                            SubtaskBox(child.title,index ?: 0,state,
+                                planner.busy || (!isProject && (index==null || child.isArchived)),!isProject) { waiting ->
+                                if(isProject) checkChild(child)
+                                else if(index!=null) planner.changeSubtask(project.id,index,waiting)
+                            }
+                        }
+                        Box(Modifier.fillMaxWidth().height(1.dp).background(EntryLine))
+                    }
+                }
+            }
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                EntryButton("编辑项目",{edit(project)},Modifier.weight(1f),compact=true,enabled=!planner.busy)
+                EntryButton("＋子项目",{planner.addChild(project)},Modifier.weight(1f),compact=true,enabled=!planner.busy)
+                EntryButton("完成项目",{planner.finishPrompt=project},Modifier.weight(1f),filled=true,
+                    compact=true,enabled=ready && !planner.busy)
+            }
+        }
+    }
+}
+
+private data class PlanChoice(val group:String,val row:BoardRow)
+
+@Composable
+private fun DailyPlanDialog(date:java.time.LocalDate,choices:List<PlanChoice>,saved:List<String>,
+    busy:Boolean,error:String?,close:()->Unit,save:(List<String>)->Unit) {
+    val available=choices.associateBy { it.row.key }
+    var draft by rememberSaveable(date,saved) { mutableStateOf<List<String>>(saved) }
+    val ordered=draft.mapNotNull { available[it] }
+    val positions=ordered.mapIndexed { index,item -> item.row.key to index+1 }.toMap()
+    var arranging by rememberSaveable(date) { mutableStateOf(ordered.isNotEmpty()) }
+    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        Column(Modifier.padding(12.dp).widthIn(max=680.dp).fillMaxWidth().fillMaxHeight(.94f)
+            .background(CardPaper,CardShape).padding(14.dp),verticalArrangement=Arrangement.spacedBy(9.dp)) {
+            EntryText("今日规划 · ${date.monthValue}月${date.dayOfMonth}日",19,bold=true)
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                EntryButton("选择事项",{ arranging=false },Modifier.weight(1f),filled=!arranging)
+                EntryButton("调整顺序 · ${ordered.size}",{ arranging=true },Modifier.weight(1f),filled=arranging)
+            }
+            EntryText(if(arranging) "长按拖动调整顺序。移出规划会保留原事项。"
+                else "按想做的顺序点选，再点取消。明天重新安排。",13,EntryMuted)
+            if(arranging) {
+                if(ordered.isEmpty()) Box(Modifier.weight(1f)) { EmptyMessage("请先选择事项") }
+                else BoardList(ordered,Modifier.weight(1f),{ it.row.key },{ draft=it }) { item,width ->
+                    val id=item.row.key
+                    Row(Modifier.fillMaxWidth().padding(vertical=5.dp),verticalAlignment=Alignment.CenterVertically,
+                        horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        EntryText(positions[id].toString(),17,EntryAccent,true)
+                        Column(Modifier.weight(1f)) {
+                            EntryText(item.group,12,EntryMuted)
+                            EntryText(item.row.title,15,bold=true)
+                        }
+                        EntryButton("移出",{draft=draft-id},Modifier.onSizeChanged {width(it.width)},compact=true)
+                    }
+                }
+            } else LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                if(choices.isEmpty()) item { EmptyMessage("暂无可安排的事项") }
+                for((label,group) in choices.groupBy { it.group }) {
+                    item { EntryText(label,14,EntryAccent,true,Modifier.padding(vertical=8.dp)) }
+                    items(group,key={ it.row.key }) { item ->
+                        val id=item.row.key
+                        val rank=positions[id]
+                        Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
+                            .background(if(rank!=null) wash(EntryAccent,.10f) else Color.Transparent,CardShape)
+                            .clickable { draft=if(rank==null) draft+id else draft-id }
+                            .padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
+                            EntryText(rank?.toString() ?: "＋",16,EntryAccent,true,Modifier.width(38.dp))
+                            EntryText(item.row.title,15,modifier=Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            error?.let { EntryText(it,13,EntryDanger) }
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                EntryButton("取消",close,Modifier.weight(1f),enabled=!busy)
+                EntryButton("保存规划",{save(ordered.map { it.row.key })},Modifier.weight(1f),filled=true,enabled=!busy)
+            }
+        }
     }
 }
 
@@ -567,7 +832,9 @@ private fun BoardItem(
 ) {
     val tablet = LocalPlannerLayout.current.tablet
     val entry = row.entry
-    val progress = remember(entry, day) { entry?.takeIf { it.type.hasProgress && !it.isArchived && !it.inInbox }?.todayProgress(day) }
+    val progress = remember(entry, day) { entry?.takeIf {
+        it.type.hasProgress && (it.type!=EntryType.PROJECT || it.fromHeart) && !it.isArchived && !it.inInbox
+    }?.todayProgress(day) }
     val height = if (look.compact) 37.dp else if (tablet) 48.dp else 42.dp
     val timeTint=when {
         row.time?.startsWith("冲突")==true -> EntryDanger
@@ -575,7 +842,7 @@ private fun BoardItem(
         row.percent!=null -> Amber
         else -> Wash.PLAN.ink
     }
-    val action=Modifier.clickable(enabled=!busy,onClickLabel="编辑条目") {
+    val action=Modifier.clickable(enabled=!busy,onClickLabel=if(row.percent!=null) "查看项目进度" else "编辑条目") {
         if(entry!=null) onOpen(entry) else row.editWork?.invoke()
     }
     val divider=EntryLine.copy(alpha=.65f)
@@ -608,6 +875,12 @@ private fun BoardItem(
                 val status = if (row.completed) SubtaskStatus.DONE else SubtaskStatus.OPEN
                 Box(Modifier.onSizeChanged { width(it.width) }) {
                     SubtaskBox(row.title, 0, SubtaskProgress(status), busy, allowWaiting = false) { row.toggle?.invoke() }
+                }
+            } else if (progress != null && entry.fromHeart) {
+                Box(Modifier.onSizeChanged { width(it.width) }) {
+                    SubtaskBox(row.title,0,progress.marked[0] ?: SubtaskProgress(),busy,false) {
+                        onSubtask(entry.id,0,false)
+                    }
                 }
             } else if (progress!=null) {
                 LazyRow(Modifier.width(boxSpace).onSizeChanged { width(it.width) }) {

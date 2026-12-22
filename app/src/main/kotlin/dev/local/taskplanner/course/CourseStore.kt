@@ -3,10 +3,19 @@ package dev.local.taskplanner.course
 import android.content.Context
 import android.util.AtomicFile
 import dev.local.taskplanner.entry.EntryStore
+import dev.local.taskplanner.entry.EntryField
+import dev.local.taskplanner.entry.EntryProgress
+import dev.local.taskplanner.entry.EntryType
+import dev.local.taskplanner.entry.PlannerEntry
+import dev.local.taskplanner.entry.SubtaskProgress
+import dev.local.taskplanner.entry.SubtaskStatus
+import dev.local.taskplanner.entry.atMinute
+import dev.local.taskplanner.entry.reconcileTasks
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
+import java.util.UUID
 
 internal class CourseStore(private val context: Context) {
     private val file = AtomicFile(File(context.filesDir, "timetable.json"))
@@ -29,17 +38,84 @@ internal class CourseStore(private val context: Context) {
         return decoded
     }
 
-    fun save(value: Timetable) {
+    // Save the occurrence marker and its entire task tree in one transaction. A marker
+    // stays after a direct deletion so refreshing the schedule cannot recreate the task.
+    fun refresh(value: Timetable? = null, today: LocalDate = LocalDate.now()): Pair<Timetable,List<PlannerEntry>?> {
         fun rows(table: Timetable) = dev.local.taskplanner.sync.PlannerData(emptyList(), emptyList(), table).records()
-        EntryStore(context).use { store ->
+        return EntryStore(context).use { store ->
+            if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) read(store)
             store.transaction {
-                val old = rows(read(store))
-                val next = rows(value)
-                store.markChanged((old.keys + next.keys).filter { old[it] != next[it] })
-                store.setSyncValue("timetable", value.toJson().toString())
+                val before = read(store)
+                val (table, tasks) = (value ?: before).issueCourseTasks(today,before)
+                if (table != before) {
+                    val old = rows(before)
+                    val next = rows(table)
+                    store.markChanged((old.keys + next.keys).filter { old[it] != next[it] })
+                    store.setSyncValue("timetable", table.toJson().toString())
+                }
+                if (tasks.isEmpty()) return@transaction table to null
+                val existing = store.entries().mapTo(hashSetOf()) { it.id }
+                val fresh = tasks.filterNot { it.id in existing }
+                val tree = reconcileTasks(emptyList(),fresh,today.atMinute(0)).filterNot { it.id in existing }
+                store.saveAll(tree,track=false)
+                // Both devices can create the same task offline. An untouched copy
+                // must always lose to an actual edit or deletion on the other device.
+                store.markChanged(tree.map { "entry/${it.id}" },time=COURSE_TASK_CREATED)
+                table to store.entries()
             }
         }
     }
+}
+
+internal const val COURSE_TASK_CREATED = 1L
+
+internal fun Timetable.issueCourseTasks(today: LocalDate, previous: Timetable = this): Pair<Timetable,List<PlannerEntry>> {
+    val rules = courses.flatMap { c -> c.tasks.filterNot { it.isHomework }.map { c to it } }
+    if (rules.isEmpty() && carried.isEmpty()) return this to emptyList()
+    val metadata = extras.toMutableMap()
+    // Older templates have no creation date. Recover yesterday and any older saved
+    // work, without inventing a semester of assignments when adding a new rule.
+    for ((course, task) in rules) {
+        val key = "${course.id}/${task.id}/taskFrom"
+        if (key in metadata) continue
+        val legacy = previous.courses.firstOrNull { course.owns(it.id) }?.tasks?.find { it.id == task.id }
+        val yesterday = today.minusDays(1).toString()
+        metadata[key] = if (legacy == null) today.toString()
+            else minOf(yesterday, legacy.deadline?.from ?: yesterday)
+    }
+    val tasks = mutableListOf<PlannerEntry>()
+    val planKey = "dailyPlan/$today"
+    val plan = extras[planKey]?.let { runCatching { JSONArray(it) }.getOrNull() }
+    val initialized = copy(extras=metadata.toMap())
+    for (item in initialized.assignmentsOn(today, includePendingTasks = true)) {
+        if (!item.isCustomTask || item.key in completed) continue
+        val owner = item.courseId ?: item.key.substringBefore('/')
+        val taskId = item.key.substringAfterLast('/')
+        val course = courses.firstOrNull { c ->
+            if (owner == "weekly") c.tasks.any { it.id == taskId } else c.owns(owner)
+        }
+        val task = course?.tasks?.find { it.id == taskId }
+        val state = WorkState.decode(work[item.key])
+        val id = UUID.nameUUIDFromBytes("course-task/${item.key}".toByteArray())
+        val parts = state.parts.mapIndexed { i, name ->
+            i to if (i in state.checked) SubtaskProgress(status=SubtaskStatus.DONE, name=name)
+                else SubtaskProgress(name=name)
+        }.toMap()
+        val fields = buildMap {
+            if (course != null) put(EntryField.COURSE,course.id)
+            put(EntryField.EARLIEST_START,item.date.atMinute((task?.startTime?.toSecondOfDay() ?: 0)/60).toString())
+            item.deadline?.let { put(EntryField.DEADLINE,it.toString()) }
+            put(EntryField.SUBTASK_PROGRESS,EntryProgress(parts.size.coerceAtLeast(1),parts).encode())
+        }
+        val name = task?.name?.takeIf(String::isNotBlank) ?: item.title.substringAfter(" · ")
+        tasks += PlannerEntry(id,EntryType.TASK,name,state.title,fields,false)
+        metadata["${item.key}/issued"] = id.toString()
+        if (plan != null) for (i in 0 until plan.length()) {
+            if (plan.optString(i) == item.key) plan.put(i,id.toString())
+        }
+    }
+    if (plan != null && tasks.isNotEmpty()) metadata[planKey] = plan.toString()
+    return copy(extras=metadata) to tasks
 }
 
 internal fun decodeTimetable(json: JSONObject): Timetable {

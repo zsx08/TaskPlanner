@@ -9,12 +9,214 @@ import java.time.LocalDate
 import java.util.UUID
 
 class PlannerFeaturesTest {
+    @Test fun projectsWithNoTaskSlotsOnlyCountTheirRealChildren() {
+        val root=task.copy(type=EntryType.PROJECT,properties=emptyMap())
+        val a=root.copy(id=UUID.randomUUID(),properties=mapOf(SUPER_PROJECT to root.id.toString()))
+        val b=a.copy(id=UUID.randomUUID(),properties=a.properties+(WEIGHT to "3"))
+        val all=reconcileTasks(emptyList(),listOf(root,a,b),day.start)
+        assertEquals(3,all.size)
+        assertEquals(0,root.progress(day).count)
+        assertFalse(root.progress(day).finished || root.progress(day).stopped)
+        assertEquals(listOf(root),all.boardProjects())
+        assertEquals(0,a.groupPercent(all,day))
+        val done=reconcileTasks(all,all.toggleChildProject(a,day),day.start)
+        assertEquals(25,root.groupPercent(done,day))
+        val restored=PlannerData(done,emptyList(),Timetable()).records().toData().entries
+        assertEquals(25,root.groupPercent(restored,day))
+        val undone=reconcileTasks(restored,restored.toggleChildProject(restored.single { it.id==a.id },day),day.start)
+        assertEquals(0,root.groupPercent(undone,day))
+        assertEquals(3,undone.size)
+    }
+
+    @Test fun mixedChildrenShareProgressAndShrinkingToZeroNeverRegeneratesTasks() {
+        val root=task.copy(type=EntryType.PROJECT,properties=mapOf(SUBTASK_PROGRESS to EntryProgress(1).encode()))
+        val child=root.copy(id=UUID.randomUUID(),properties=mapOf(SUPER_PROJECT to root.id.toString()))
+        val all=reconcileTasks(emptyList(),listOf(root,child),day.start)
+        val parent=all.single { it.id==root.id }
+        assertEquals(2,parent.directChildren(all).size)
+        val done=reconcileTasks(all,all.toggleChildProject(child,day),day.start)
+        assertEquals(50,parent.groupPercent(done,day))
+        val empty=parent.copy(properties=emptyMap())
+        val next=reconcileTasks(done,listOf(empty),day.start)
+        assertEquals(100,empty.groupPercent(next,day))
+        assertNull(next.single { it.type==EntryType.TASK }.ownerId)
+        assertEquals(next,reconcileTasks(next,emptyList(),day.start))
+        val removed=reconcileTasks(all.filterNot { it.type==EntryType.TASK },emptyList(),day.start)
+        assertEquals(2,reconcileTasks(removed,emptyList(),day.start).size)
+    }
+    @Test fun calendarPagesKeepMondaysAndWholeMonths() {
+        val week=CalendarSpan.WEEK
+        val month=CalendarSpan.MONTH
+        val sunday=LocalDate.of(2023,1,1)
+        assertEquals(LocalDate.of(2022,12,26),week.start(week.pageOf(sunday)))
+        assertEquals(sunday,week.dates(week.pageOf(sunday)).last())
+        assertEquals(sunday.plusDays(1),week.start(week.pageOf(sunday)+1))
+        val leap=LocalDate.of(2024,2,29)
+        assertEquals(29,month.dates(month.pageOf(leap)).size)
+        assertEquals(leap.plusDays(1),month.start(month.pageOf(leap)+1))
+        assertEquals(28,month.dates(month.pageOf(leap)+12).size)
+        assertEquals(leap,CalendarSpan.DAY.start(CalendarSpan.DAY.pageOf(leap)))
+    }
+
+    @Test fun dailyOrderingSurvivesSyncButDoesNotRollOver() {
+        val keys=listOf("review/course/1",task.id.toString(),"routine")
+        val saved=table.copy(extras=mapOf("dailyPlan/$d" to org.json.JSONArray(keys+keys).toString()))
+        val restored=PlannerData(listOf(task),emptyList(),saved).records().encode().decodeRecords().toData().timetable
+        assertEquals(keys,restored.planKeys(d))
+        assertTrue(restored.planKeys(d.plusDays(1)).isEmpty())
+    }
+
+    @Test fun projectChoicesUseRealTasksEvenWithoutDeployment() {
+        val project=task.copy(type=EntryType.PROJECT,properties=mapOf(SUBTASK_PROGRESS to
+            EntryProgress(2,mapOf(1 to SubtaskProgress(depends=0))).encode()))
+        val all=reconcileTasks(emptyList(),listOf(project),day.start)
+        val parent=all.single { it.type==EntryType.PROJECT }
+        val first=projectPlanTasks(listOf(parent),all,day,day.start).single()
+        assertTrue(first.id !in all.boardTaskIds(day))
+        val late=first.copy(properties=first.properties+(EARLIEST_START to (day.start+1).toString()))
+        assertTrue(projectPlanTasks(listOf(parent),listOf(late),day,day.start).isEmpty())
+        val done=first.copy(properties=first.properties+(SUBTASK_PROGRESS to
+            EntryProgress(marked=mapOf(0 to SubtaskProgress(SubtaskStatus.DONE))).encode()))
+        val next=reconcileTasks(all,listOf(done),day.start)
+        val second=projectPlanTasks(next.filter { it.type==EntryType.PROJECT },next,day,day.start).single()
+        assertNotEquals(first.id,second.id)
+    }
+    @Test fun nestedGoalsAndProjectsKeepOneLibraryPath() {
+        fun node(type:EntryType,vararg fields:Pair<EntryField,String>) =
+            task.copy(id=UUID.randomUUID(),type=type,properties=fields.toMap())
+        val root=node(EntryType.GOAL)
+        val goal=node(EntryType.GOAL,SUPER_GOAL to root.id.toString())
+        val project=node(EntryType.PROJECT,GOAL to goal.id.toString())
+        val sub=node(EntryType.PROJECT,SUPER_PROJECT to project.id.toString(),GOAL to goal.id.toString())
+        val all=listOf(sub,project,goal,root)
+        val tree=LibraryHierarchy(all)
+        assertEquals(root,tree.rootOf(sub))
+        assertEquals(listOf(project),tree.childrenOf(goal))
+        assertEquals(listOf(sub),project.directChildren(all))
+        assertEquals(listOf(goal,project,sub),root.descendants(all))
+        assertTrue((all.dropLast(1)+root.copy(properties=mapOf(RETURN_AT to Long.MAX_VALUE.toString()))).available().isEmpty())
+        val copy=instantiate(captureTemplate(root,all),"新目标")
+        assertEquals(3,copy.single { it.title=="新目标" }.descendants(copy).size)
+    }
+    @Test fun taskTreeMigrationCopiesAndArchivesAllLevels() {
+        val time=System.currentTimeMillis()
+        val today=PlannerDay.current(time)
+        val project=task.copy(id=UUID.randomUUID(), type=EntryType.PROJECT, properties=emptyMap())
+        val old=task.copy(properties=mapOf(PROJECT to project.id.toString(), SUBTASK_PROGRESS to EntryProgress(2).encode()))
+        val first=reconcileTasks(listOf(project,old),emptyList(),time)
+        assertEquals(4,first.size)
+        assertEquals(first,reconcileTasks(first,emptyList(),time))
+        val root=first.first { it.id==project.id }
+        assertEquals(1,root.directChildren(first).size)
+        assertEquals(setOf(old.id),first.boardTaskIds(today))
+        val copy=instantiate(captureTemplate(root,first),"复制")
+        val combined=reconcileTasks(first,copy,time)
+        assertEquals(8,combined.size)
+        val newRoot=combined.single { it.title=="复制" }
+        assertEquals(3,newRoot.descendants(combined).size)
+        val checked=newRoot.progress(today).marked.getValue(0).toggleCompletion(time)
+        val done=newRoot.copy(properties=newRoot.properties+(SUBTASK_PROGRESS to EntryProgress(1,mapOf(0 to checked)).encode()))
+        val next=reconcileTasks(combined,listOf(done),time)
+        assertEquals(100,newRoot.groupPercent(next,today))
+        assertEquals(0,root.groupPercent(next,today))
+        val archived=next.archiveBranch(done,done.archiveAs("已完成"),today)
+        assertEquals(4,archived.size)
+        val restored=reconcileTasks(archived,archived.restoreBranch(archived.first()),time)
+        assertEquals(4,restored.size)
+        assertFalse(restored.any { it.isArchived })
+        assertEquals(0,newRoot.groupPercent(restored,today))
+    }
+
+    @Test fun deepChainUsesNoFixedHierarchyLimit() {
+        val now=System.currentTimeMillis()
+        val day=PlannerDay.current(now)
+        val root=task.copy(properties=emptyMap())
+        val chain=mutableListOf(root)
+        repeat(120) {
+            chain.add(task.copy(id=UUID.randomUUID(),properties=mapOf(PROJECT to chain.last().id.toString())))
+        }
+        val all=reconcileTasks(chain,emptyList(),now)
+        val leaf=all.last()
+        val done=leaf.copy(properties=leaf.properties+(SUBTASK_PROGRESS to EntryProgress(1,mapOf(0 to SubtaskProgress().toggleCompletion(now))).encode()))
+        val next=reconcileTasks(all,listOf(done),now)
+        assertEquals(121,next.size)
+        assertTrue(next.all { it.achieved(day) })
+        assertEquals(root.id,LibraryHierarchy(next).rootOf(done).id)
+    }
+
+    @Test fun recursiveTasksRollUpAndDeploymentIsIndependent() {
+        val time=System.currentTimeMillis()
+        val today=PlannerDay.current(time)
+        fun PlannerEntry.parts(p:EntryProgress) = copy(properties=properties+(SUBTASK_PROGRESS to p.encode()))
+        val root=task.copy(type=EntryType.PROJECT,properties=mapOf(HIDE_BOARD to "是")).parts(
+            EntryProgress(2,mapOf(0 to SubtaskProgress(name="章节"),1 to SubtaskProgress(name="校对",depends=0,deployed=true))))
+        var all=reconcileTasks(emptyList(),listOf(root),time)
+        fun item(id:UUID)=all.single { it.id==id }
+        fun change(e:PlannerEntry) { all=reconcileTasks(all,listOf(e),time) }
+        val chapter=all.single { it.title=="章节" }
+        val proof=all.single { it.title=="校对" }
+        assertTrue(item(root.id).boardHidden)
+        assertTrue(all.boardTaskIds(today).isEmpty())
+        change(chapter.parts(EntryProgress(2,mapOf(0 to SubtaskProgress(name="节",deployed=true)))))
+        val section=all.single { it.title=="节" }
+        change(section.parts(EntryProgress(2)))
+        val leaves=section.directChildren(all)
+        assertEquals(2,leaves.size)
+        assertEquals(setOf(section.id),all.boardTaskIds(today))
+        assertEquals(root.id,LibraryHierarchy(all).rootOf(leaves.first()).id)
+        val done=SubtaskProgress().toggleCompletion(time)
+        for(leaf in leaves) change(leaf.parts(EntryProgress(1,mapOf(0 to done))))
+        assertEquals(0,item(root.id).groupPercent(all,today))
+        val other=chapter.directChildren(all).single { it.id!=section.id }
+        change(other.parts(EntryProgress(1,mapOf(0 to done))))
+        assertEquals(50,item(root.id).groupPercent(all,today))
+        assertEquals(setOf(proof.id),all.boardTaskIds(today))
+        val restored=PlannerData(all,emptyList(),Timetable()).records().toData().entries
+        assertEquals(all.toSet(),reconcileTasks(restored,emptyList(),time).toSet())
+        change(item(leaves.first().id).parts(EntryProgress()))
+        assertEquals(0,item(root.id).groupPercent(all,today))
+        assertFalse(proof.id in all.boardTaskIds(today))
+        assertEquals(7,all.size)
+    }
+
+    @Test fun projectBoxesFollowPrerequisitesWithoutRenumbering() {
+        val state = EntryProgress(5, mapOf(
+            0 to SubtaskProgress(name="准备"),
+            1 to SubtaskProgress(name="撰写", depends=0),
+            2 to SubtaskProgress(name="提交", depends=1),
+            4 to SubtaskProgress(name="检查", depends=0)
+        ))
+        assertEquals(listOf(0,3), state.visibleProjectSubtasks())
+        val unlocked = state.copy(marked=state.marked + (0 to SubtaskProgress(SubtaskStatus.DONE)))
+        assertEquals(listOf(1,3,4), unlocked.visibleProjectSubtasks())
+        val finished = unlocked.copy(marked=unlocked.marked + (1 to SubtaskProgress(SubtaskStatus.DONE, depends=0)))
+        assertEquals(listOf(2,3,4), finished.visibleProjectSubtasks())
+        for (status in listOf(SubtaskStatus.OPEN,SubtaskStatus.WAITING,SubtaskStatus.STOPPED)) {
+            val blocked = finished.copy(marked=finished.marked + (0 to SubtaskProgress(status)))
+            assertEquals(listOf(0,3), blocked.visibleProjectSubtasks())
+        }
+        assertEquals(listOf(0), EntryProgress().visibleProjectSubtasks())
+    }
+
     @Test fun retiredNatureDoesNotRestrictSavedViews() {
         assertTrue(EntryType.entries.none { NATURE in it.fields() })
         assertTrue(defaultManagedOptions().all { it.kind==OptionKind.AREA })
         val old=filterSpec(EntryFilter.ALL_TASKS,"","legacy",mapOf("NATURE" to "old","_excludeNATURE" to "1"))
             .replace("ALL_TASKS","NATURE_VIEW")
         assertEquals(listOf(task),filterEntries(listOf(task),emptyList(),d.atMinute(0),old))
+    }
+
+    @Test fun projectCompletionCanBeReversedWithoutLosingDetails() {
+        val part = SubtaskProgress(name="撰写",note="第三节",depends=0)
+        val now = System.currentTimeMillis()
+        val done = part.toggleCompletion(now)
+        assertEquals(now,done.completedAt)
+        assertEquals(PlannerDay.current(now).key,done.completedOn)
+        val saved = EntryProgress.decode(EntryProgress(2,mapOf(0 to SubtaskProgress(SubtaskStatus.DONE),1 to done)).encode())
+        assertTrue(saved.visibleProjectSubtasks().isEmpty())
+        val restored = saved.marked.getValue(1).toggleCompletion(now)
+        assertEquals(part,restored)
+        assertEquals(listOf(1),saved.change(1,restored,PlannerDay.current(now)).visibleProjectSubtasks())
     }
 
     @Test fun fifthSectionPreservesEveningPeriods() {
@@ -38,10 +240,13 @@ class PlannerFeaturesTest {
         assertEquals(1,p.todayProgress(today).count)
         val done=p.toggleProjectDay(today)
         assertTrue(done.todayProgress(today).finished)
+        assertEquals(1,done.todayProgress(today).count)
+        assertEquals(listOf(done),projectPlanTasks(listOf(done),listOf(done),today,today.start))
         assertFalse(done.progress(today).finished)
         assertFalse(done.achieved(today))
         assertFalse(done.afterDay(tomorrow).isArchived)
         assertFalse(done.todayProgress(tomorrow).finished)
+        assertEquals(1,done.todayProgress(tomorrow).count)
         val next=done.toggleProjectDay(tomorrow)
         val restored=PlannerData(listOf(next),emptyList(),Timetable()).records().toData().entries.single()
         assertEquals(2,projectDays(restored.properties[HEART_LOG]).size)

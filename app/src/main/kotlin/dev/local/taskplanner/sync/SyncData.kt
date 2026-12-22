@@ -234,7 +234,7 @@ internal fun merge(base: Records, local: Records, remote: Records, choices: Map<
             }
             output[key] = changed
         }
-        if (key.startsWith("extra/") && key.endsWith("/homework")) {
+        if (key.startsWith("extra/") && (key.endsWith("/homework") || key.endsWith("/issued") || key.endsWith("/taskFrom"))) {
             val id = key.substringAfter('/').substringBefore('/')
             aliases[id]?.let { kept ->
                 output.remove(key)

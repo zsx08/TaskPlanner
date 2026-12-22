@@ -28,10 +28,9 @@ internal class EntryStore(context: Context) : SQLiteOpenHelper(context, "planner
         writableDatabase.execSQL("INSERT OR REPLACE INTO sync_state(name,value) VALUES(?,?)", arrayOf(name, seal("state/$name",value)))
     }
 
-    fun markChanged(keys: Collection<String>) {
+    fun markChanged(keys: Collection<String>, time: Long = System.currentTimeMillis()) {
         if (keys.isEmpty()) return
         val dates = JSONObject(syncValue("pendingEdits") ?: "{}")
-        val time = System.currentTimeMillis()
         keys.forEach { dates.put(it, time) }
         setSyncValue("pendingEdits", dates.toString())
     }
@@ -248,10 +247,16 @@ internal class EntryStore(context: Context) : SQLiteOpenHelper(context, "planner
             val deleted = db.delete("entries", "id = ? AND type = ?", arrayOf(id, entry.type.name))
             check(deleted == 1)
             // Detach direct links only. Deleting a goal keeps each project's own tasks intact.
-            val link = entry.type.childType?.parentField
+            val links = when(entry.type) {
+                EntryType.GOAL -> listOf(EntryField.GOAL, EntryField.SUPER_GOAL)
+                EntryType.PROJECT -> listOf(EntryField.PROJECT, EntryField.SUPER_PROJECT)
+                EntryType.TASK -> listOf(EntryField.PROJECT)
+                else -> emptyList()
+            }
             val changed = mutableListOf("entry/$id")
             val remaining = entries().map { item ->
-                if (link == null || item.properties[link] != id || item.isArchived) return@map item
+                val link = links.find { item.properties[it] == id }
+                if (link == null || item.isArchived) return@map item
                 changed.add("entry/${item.id}")
                 val detached = item.copy(properties = item.properties - link)
                 check(db.update("entries", entryValues(detached), "id = ?", arrayOf(item.id.toString())) == 1)

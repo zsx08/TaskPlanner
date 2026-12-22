@@ -185,10 +185,14 @@ internal data class Timetable(
         return "$name：$task"
     }
 
-    fun assignmentsOn(today: LocalDate): List<AssignedWork> {
+    fun assignmentsOn(today: LocalDate, includePendingTasks: Boolean = false): List<AssignedWork> {
         val result = linkedMapOf<String, AssignedWork>()
         fun include(item: AssignedWork) {
-            if(item.date>today) return
+            if(item.date>today || "${item.key}/issued" in extras) return
+            if (item.isCustomTask && item.courseId != null && item.key !in work && item.key !in carried) {
+                val from = extras["${item.courseId}/${item.key.substringAfterLast('/')}/taskFrom"]
+                if (from != null && item.date.toString() < from) return
+            }
             val deadline=(WorkState.decode(work[item.key]).deadline ?: item.deadline)?.takeIf { it>0 }
             result[item.key]=item.copy(deadline=deadline)
         }
@@ -209,8 +213,8 @@ internal data class Timetable(
                     if(day>today || day>range.end) break
                     if(day>=range.start && week in weeks) {
                         val key="weekly/$day/${task.id}"
-                        if(day==today || task.deadline!=null || key in work)
-                            include(AssignedWork(key,day,task.title(course.name),task.deadline?.on(day)))
+                        if(includePendingTasks || day==today || task.deadline!=null || key in work)
+                            include(AssignedWork(key,day,task.title(course.name),task.deadline?.on(day),course.id))
                     }
                     day=day.plusWeeks(1)
                 }
@@ -233,10 +237,10 @@ internal data class Timetable(
                 val from = when (task.id) {
                     "review" -> lesson.course.reviewFrom
                     "homework" -> ""
-                    else -> if (due == today || task.deadline!=null || "${lesson.key}/${task.id}" in work) "" else continue
+                    else -> if (includePendingTasks || due == today || task.deadline!=null || "${lesson.key}/${task.id}" in work) "" else continue
                 }
                 if (from.isNotEmpty() && date < LocalDate.parse(from)) continue
-                include(AssignedWork("${lesson.key}/${task.id}", due, task.title(lesson.course.name),task.deadline?.on(due)))
+                include(AssignedWork("${lesson.key}/${task.id}", due, task.title(lesson.course.name),task.deadline?.on(due),lesson.course.id))
             }
         }
         for (item in result.values.toList()) {
@@ -253,7 +257,7 @@ internal data class Timetable(
                 include(AssignedWork(previous,next,"${course.name} · 第${i+2}次复习"))
             }
         }
-        return result.values.filter { it.date==today || it.isReview || it.key.endsWith("/homework") || it.deadline!=null || it.key in carried }
+        return result.values.filter { includePendingTasks || it.date==today || it.isReview || it.key.endsWith("/homework") || it.deadline!=null || it.key in carried }
             .filter { it.date==today || it.key !in completed || checkedOn[it.key]==today.toString() }
             .filterNot { WorkState.decode(work[it.key]).cancelled }
             .sortedWith(compareBy<AssignedWork> { it.key in completed }.thenBy { it.date })
@@ -380,8 +384,10 @@ internal data class Timetable(
     }
 }
 
-internal data class AssignedWork(val key: String, val date: LocalDate, val title: String, val deadline:Long?=null) {
+internal data class AssignedWork(val key: String, val date: LocalDate, val title: String, val deadline:Long?=null,
+                                val courseId:String?=null) {
     val isReview get() = key.substringAfterLast('/').substringBefore('~')=="review"
+    val isCustomTask get() = !isReview && !key.endsWith("/homework")
 }
 internal data class TermDates(val start: LocalDate, val end: LocalDate)
 internal data class LessonChange(val name: String, val location: String, val start: String, val end: String,

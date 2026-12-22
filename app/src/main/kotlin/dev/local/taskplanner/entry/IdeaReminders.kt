@@ -61,6 +61,9 @@ internal object IdeaReminders {
                 writes[record.id] = changed
                 due.add(changed)
             }
+            for (item in reconcileTasks(previous.values.toList(),writes.values.toList(),now)) {
+                if (previous[item.id] != item) writes[item.id] = item
+            }
             store.saveAll(writes.values.toList())
             records.putAll(writes)
             records.values.toList().asReversed()

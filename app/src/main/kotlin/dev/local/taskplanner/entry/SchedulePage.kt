@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import dev.local.taskplanner.course.Lesson
 import dev.local.taskplanner.course.WorkState
@@ -37,26 +38,59 @@ private val firstDay = LocalDate.of(1900, 1, 1)
 private val lastDay = LocalDate.of(2100, 12, 31)
 private fun LocalDate.page() = (coerceIn(firstDay, lastDay).toEpochDay() - firstDay.toEpochDay()).toInt()
 
+internal enum class CalendarSpan(val label:String) {
+    DAY("日计划"), WEEK("周计划"), MONTH("月计划");
+
+    fun pageOf(date:LocalDate):Int {
+        val d=date.coerceIn(firstDay,lastDay)
+        return when(this) {
+            DAY -> d.page()
+            WEEK -> d.page()/7 // 1900-01-01 is a Monday.
+            MONTH -> (d.year-firstDay.year)*12+d.monthValue-1
+        }
+    }
+
+    fun start(page:Int):LocalDate = when(this) {
+        DAY -> firstDay.plusDays(page.toLong())
+        WEEK -> firstDay.plusWeeks(page.toLong())
+        MONTH -> firstDay.plusMonths(page.toLong())
+    }
+
+    fun dates(page:Int):List<LocalDate> {
+        val first=start(page)
+        val count=when(this) { DAY -> 1; WEEK -> 7; MONTH -> first.lengthOfMonth() }
+        return List(count){ first.plusDays(it.toLong()) }.takeWhile { it<=lastDay }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SchedulePage(planner: PlannerState, entries: List<PlannerEntry>) {
     val today = planner.day.start.localDate()
-    val pager = rememberPagerState(initialPage = (planner.requestedDate ?: today).page()) {
-        lastDay.page() + 1
-    }
+    var span by rememberSaveable { mutableStateOf(CalendarSpan.DAY) }
+    var anchor by rememberSaveable { mutableStateOf((planner.requestedDate ?: today).toEpochDay()) }
+    val pager = key(span) { rememberPagerState(initialPage = span.pageOf(LocalDate.ofEpochDay(anchor))) {
+        span.pageOf(lastDay) + 1
+    } }
     val scope = rememberCoroutineScope()
     val now=wallMinute()
     suspend fun navigate(page:Int) {
         if(look.motion) pager.animateScrollToPage(page,animationSpec=androidx.compose.animation.core.tween(220))
         else pager.scrollToPage(page)
     }
-    val selected = firstDay.plusDays(pager.currentPage.toLong())
+    val selected = LocalDate.ofEpochDay(anchor).takeIf { span.pageOf(it)==pager.currentPage && it in firstDay..lastDay }
+        ?: span.start(pager.currentPage)
+    fun switchTo(next:CalendarSpan,date:LocalDate) {
+        anchor=date.coerceIn(firstDay,lastDay).toEpochDay()
+        if(next==span) scope.launch { pager.scrollToPage(next.pageOf(date)) }
+        else span=next
+    }
     val context = LocalContext.current
     val timetable = planner.timetable
     var lessonKey by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(planner.requestedDate) {
         val target = planner.requestedDate ?: return@LaunchedEffect
-        pager.scrollToPage(target.page())
+        switchTo(CalendarSpan.DAY,target)
         planner.requestedDate = null
     }
 
@@ -82,22 +116,32 @@ internal fun SchedulePage(planner: PlannerState, entries: List<PlannerEntry>) {
                         })
                     }.show()
             }, enabled = !planner.busy)
-            EntryButton("今天", { scope.launch { pager.scrollToPage(today.page()) } })
+            EntryButton("今天", { switchTo(span,today) })
             EntryButton("添加日程", { planner.editSchedule(selected, null) }, filled = true, enabled = !planner.busy)
+        }
+        Row(Modifier.widthIn(max=960.dp).fillMaxWidth().padding(horizontal=layout.gutter),
+            horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            for(mode in CalendarSpan.entries) EntryButton(mode.label,{ switchTo(mode,selected) },
+                Modifier.weight(1f),filled=mode==span,compact=layout.short)
         }
         Row(Modifier.widthIn(max = 960.dp).fillMaxWidth().padding(horizontal = layout.gutter), verticalAlignment = Alignment.CenterVertically) {
             EntryButton("‹", { scope.launch { navigate(pager.currentPage - 1) } },
                 enabled = pager.canScrollBackward)
             Box(Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button) {
-                inputDate(context,"跳转日期",selected) { d -> scope.launch { pager.scrollToPage(d.page()) } }
+                inputDate(context,"跳转日期",selected) { d -> switchTo(span,d) }
             }, contentAlignment = Alignment.Center) {
-                EntryText("$selected  ${weekdays[selected.dayOfWeek.value - 1]}", bold = true,
+                val caption=when(span) {
+                    CalendarSpan.DAY -> "$selected  ${weekdays[selected.dayOfWeek.value - 1]}"
+                    CalendarSpan.WEEK -> "$week 至 ${week.plusDays(6).coerceAtMost(lastDay)}"
+                    CalendarSpan.MONTH -> "${selected.year}年${selected.monthValue}月"
+                }
+                EntryText(caption, size=if(layout.tablet) 16 else 14,bold = true,
                     color = if (selected == today) EntryAccent else EntryInk)
             }
             EntryButton("›", { scope.launch { navigate(pager.currentPage + 1) } },
                 enabled = pager.canScrollForward)
         }
-        if (!layout.short) Row(Modifier.widthIn(max = 960.dp).fillMaxWidth().padding(horizontal = layout.gutter, vertical = 8.dp)
+        if (span==CalendarSpan.DAY && !layout.short) Row(Modifier.widthIn(max = 960.dp).fillMaxWidth().padding(horizontal = layout.gutter, vertical = 8.dp)
             .paperCard().padding(5.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             repeat(7) { offset ->
                 val date = week.plusDays(offset.toLong())
@@ -114,6 +158,12 @@ internal fun SchedulePage(planner: PlannerState, entries: List<PlannerEntry>) {
         }
         planner.error?.let { EntryText(it, color = EntryDanger, modifier = Modifier.padding(12.dp)) }
         HorizontalPager(state = pager, modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().weight(1f)) { page ->
+            if(span!=CalendarSpan.DAY) {
+                key(span,page) {
+                    PeriodAgenda(span,page,today,selected,entries,timetable) { switchTo(CalendarSpan.DAY,it) }
+                }
+                return@HorizontalPager
+            }
             val date = firstDay.plusDays(page.toLong())
             val rows = remember(date, entries, timetable, planner.day) { scheduleFor(date, entries, timetable) }
             LazyColumn(Modifier.fillMaxSize(),
@@ -194,6 +244,87 @@ internal fun SchedulePage(planner: PlannerState, entries: List<PlannerEntry>) {
                         scope.launch { pager.scrollToPage(LocalDate.parse(it).page()) }
                     }
                 } else if (target != "cancel") scope.launch { pager.scrollToPage((if (target.isBlank()) lesson.origin else LocalDate.parse(target)).page()) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PeriodAgenda(span:CalendarSpan,page:Int,today:LocalDate,selected:LocalDate,
+    entries:List<PlannerEntry>,table:Timetable?,open:(LocalDate)->Unit) {
+    val layout=LocalPlannerLayout.current
+    val dates=remember(span,page){span.dates(page)}
+    var rows by remember(dates) { mutableStateOf<Map<LocalDate,List<ScheduledItem>>?>(null) }
+    LaunchedEffect(dates,entries,table,today) {
+        rows=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val scheduled=entries.available().filter { EntryField.TIME_BLOCKS in it.properties }
+            dates.associateWith { scheduleFor(it,scheduled,table) }
+        }
+    }
+    val agenda=rows ?: return EmptyMessage("正在读取日程…")
+    if(span==CalendarSpan.WEEK) {
+        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(layout.gutter),
+            verticalArrangement=Arrangement.spacedBy(layout.gap)) {
+            items(dates,key={it.toEpochDay()}) { date ->
+                val list=agenda.getValue(date)
+                val tint=if(date==today) EntryAccent else Wash.PLAN.ink
+                Column(Modifier.fillMaxWidth().paperCard(tint).clickable { open(date) }.padding(12.dp),
+                    verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        EntryText("${date.monthValue}月${date.dayOfMonth}日  ${weekdays[date.dayOfWeek.value-1]}"+
+                            if(date==today) " · 今天" else "",16,tint,true,Modifier.weight(1f))
+                        EntryText(if(list.isEmpty()) "暂无日程" else "${list.size} 项",13,EntryMuted)
+                        Glyph(Mark.Next,16.dp,EntryMuted)
+                    }
+                    for(row in list) Row(Modifier.fillMaxWidth()) {
+                        val conflict=list.any { row.overlaps(it) }
+                        EntryText(row.time,13,if(conflict) EntryDanger else tint,true,Modifier.width(108.dp))
+                        EntryText((if(conflict) "冲突 · " else "")+row.label,14,modifier=Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        return
+    }
+    val offset=dates.first().dayOfWeek.value-1
+    val weeks=(dates.size+offset+6)/7
+    Column(Modifier.fillMaxSize().padding(horizontal=layout.gutter)) {
+        Row(Modifier.fillMaxWidth()) {
+            repeat(7) { Box(Modifier.weight(1f).padding(vertical=5.dp),contentAlignment=Alignment.Center) {
+                EntryText(weekdays[it].takeLast(1),13,EntryMuted,true)
+            } }
+        }
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val cell=maxOf(if(layout.tablet) 104.dp else 82.dp,maxHeight/weeks)
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                repeat(weeks) { w ->
+                    Row(Modifier.fillMaxWidth()) {
+                        repeat(7) { d ->
+                            val date=dates.getOrNull(w*7+d-offset)
+                            val slot=Modifier.weight(1f).height(cell).padding(1.dp)
+                            if(date==null) Spacer(slot) else {
+                                val list=agenda.getValue(date)
+                                val shape=androidx.compose.foundation.shape.RoundedCornerShape(8.dp)
+                                Column(slot.background(if(date==today) Mint else CardPaper,shape)
+                                    .then(if(date==selected) Modifier.border(1.dp,EntryAccent,shape) else Modifier)
+                                    .clickable { open(date) }.padding(3.dp)) {
+                                    EntryText(date.dayOfMonth.toString(),14,if(date==today) EntryAccent else EntryInk,true)
+                                    val limit=if(layout.tablet) 3 else 2
+                                    for(item in list.take(limit)) {
+                                        val tint=if(list.any { item.overlaps(it) }) EntryDanger
+                                            else if(item.lesson!=null) Wash.PROJECT.ink else Wash.PLAN.ink
+                                        androidx.compose.foundation.text.BasicText(
+                                            (if(layout.tablet) item.time.substringBefore('–')+" " else "")+item.title,
+                                            Modifier.fillMaxWidth().padding(top=2.dp).background(wash(tint,.11f),shape).padding(horizontal=2.dp),
+                                            style=androidx.compose.ui.text.TextStyle(color=tint,fontSize=if(layout.tablet) 13.sp else 11.sp),
+                                            maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    }
+                                    if(list.size>limit) EntryText("+${list.size-limit}",11,EntryMuted)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

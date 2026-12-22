@@ -5,14 +5,14 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-internal val EntryProgress.finished get() = marked.size == count && marked.values.all { it.status == SubtaskStatus.DONE }
-internal val EntryProgress.stopped get() = marked.size == count && marked.values.all { it.status == SubtaskStatus.STOPPED }
-internal val EntryProgress.partial get() = marked.size == count && !finished && !stopped &&
+internal val EntryProgress.finished get() = count>0 && marked.size == count && marked.values.all { it.status == SubtaskStatus.DONE }
+internal val EntryProgress.stopped get() = count>0 && marked.size == count && marked.values.all { it.status == SubtaskStatus.STOPPED }
+internal val EntryProgress.partial get() = count>0 && marked.size == count && !finished && !stopped &&
     marked.values.all { it.status == SubtaskStatus.STOPPED || it.status == SubtaskStatus.DONE }
 internal val PlannerEntry.success get() = isArchived && properties[ARCHIVE_REASON] == "已完成"
 
 internal fun PlannerEntry.afterDay(day: PlannerDay): PlannerEntry {
-    if (inInbox || isArchived || !type.hasProgress) return this
+    if (inInbox || isArchived || !type.hasProgress || (type==EntryType.TASK && PROJECT in properties)) return this
     val state = progress(day)
     val stopped = state.stopped
     val partial = state.partial && type in listOf(EntryType.TASK,EntryType.EVENT)
@@ -54,8 +54,23 @@ internal val PlannerEntry.archiveGroup get() = when (properties[ARCHIVE_REASON])
 }
 
 internal fun PlannerEntry.directChildren(entries: List<PlannerEntry>): List<PlannerEntry> {
-    val kind = type.childType ?: return emptyList()
-    return entries.filter { !it.inInbox && it.type == kind && it.properties[kind.parentField] == id.toString() }
+    val kind = if (type==EntryType.TASK) EntryType.TASK else type.childType ?: return emptyList()
+    return entries.filter { !it.inInbox && (it.type == kind || it.type == type) && it.ownerId == id.toString() && it.id != id }
+}
+
+internal fun PlannerEntry.descendants(entries:List<PlannerEntry>):List<PlannerEntry> {
+    val byParent=entries.filterNot { it.inInbox || it.isArchived }.groupBy { it.ownerId }
+    val seen=hashSetOf(id)
+    val queue=ArrayDeque(listOf(this))
+    return buildList {
+        while(queue.isNotEmpty()) {
+            val parent=queue.removeFirst()
+            for(child in byParent[parent.id.toString()].orEmpty()) if(seen.add(child.id)) {
+                add(child)
+                queue.add(child)
+            }
+        }
+    }
 }
 
 internal fun PlannerEntry.achieved(day: PlannerDay): Boolean = if (isArchived) success
@@ -65,7 +80,7 @@ internal fun PlannerEntry.groupStatus(entries: List<PlannerEntry>, day: PlannerD
     val children = directChildren(entries)
     val done = children.count { it.achieved(day) }
     val closed = children.count { it.isArchived && !it.success }
-    return "下属${type.childType?.label}  $done/${children.size} 已完成" +
+    return (if(children.any { it.type==type }) "直属条目" else if(type==EntryType.PROJECT) "子任务" else "下属${type.childType?.label}") + "  $done/${children.size} 已完成" +
         (if (closed > 0) " · $closed 已终止" else "") +
         (if (children.isNotEmpty() && done == children.size) " · 可确认完成" else "")
 }

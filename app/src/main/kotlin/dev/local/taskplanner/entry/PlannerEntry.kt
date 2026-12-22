@@ -36,6 +36,15 @@ internal val EntryType.parentField: EntryField?
         else -> null
     }
 
+internal val PlannerEntry.ownerField: EntryField?
+    get() = when {
+        type == EntryType.GOAL -> SUPER_GOAL
+        type == EntryType.PROJECT && SUPER_PROJECT in properties -> SUPER_PROJECT
+        else -> type.parentField
+    }
+
+internal val PlannerEntry.ownerId get() = properties[ownerField]
+
 internal val PlannerEntry.returnAt get() = properties[RETURN_AT]?.toLongOrNull()
 internal fun PlannerEntry.parked(now: Long) = !inInbox && !isArchived && (returnAt ?: Long.MIN_VALUE) > now
 internal fun PlannerEntry.resumeEntry() = copy(properties = properties - RETURN_AT)
@@ -48,7 +57,7 @@ internal val PlannerEntry.willRank get() = when(properties[WILLINGNESS]) {
 
 internal fun PlannerEntry.sequence(all: List<PlannerEntry>): List<PlannerEntry> {
     val order = properties[SEQUENCE] ?: return emptyList()
-    val projects = directChildren(all).associateBy { it.id.toString() }
+    val projects = directChildren(all).filter { it.type == EntryType.PROJECT }.associateBy { it.id.toString() }
     return order.split(',').distinct().mapNotNull { projects[it] }
 }
 
@@ -63,8 +72,11 @@ internal fun List<PlannerEntry>.available(now: Long = System.currentTimeMillis()
         }
     }
     if (hidden.isEmpty()) return this
-    for (project in this) if (project.type==EntryType.PROJECT && !project.isArchived && project.properties[GOAL] in hidden)
-        hidden.add(project.id.toString())
+    val children = groupBy { it.ownerId }
+    val pending = ArrayDeque(hidden)
+    while (pending.isNotEmpty()) for (child in children[pending.removeFirst()].orEmpty()) {
+        if (hidden.add(child.id.toString())) pending.add(child.id.toString())
+    }
     return filter { it.inInbox || it.isArchived || (it.id.toString() !in hidden && it.properties[PROJECT] !in hidden) }
 }
 
@@ -94,15 +106,20 @@ internal class LibraryHierarchy(entries: List<PlannerEntry>) {
 
     // A stale reference must never hide a live entry when its parent leaves the library.
     fun parentOf(entry: PlannerEntry): PlannerEntry? {
-        val field = entry.type.parentField ?: return null
+        val field = entry.ownerField ?: return null
         val id = entry.properties[field] ?: return null
-        return byId[id]?.takeIf { it.type.childType == entry.type }
+        return byId[id]?.takeIf { it.type.childType == entry.type || (it.type==entry.type && it.id!=entry.id) }
     }
 
-    fun rootOf(entry: PlannerEntry): PlannerEntry = parentOf(entry)?.let { rootOf(it) } ?: entry
+    fun rootOf(entry: PlannerEntry): PlannerEntry {
+        var node=entry
+        val visited=hashSetOf<UUID>()
+        while(visited.add(node.id)) node=parentOf(node) ?: return node
+        return entry
+    }
 
     fun group(id: UUID?, destination: AppDestination): PlannerEntry? =
-        id?.let { byId[it.toString()] }?.takeIf { it.type.childType != null && rootOf(it).type.destination == destination }
+        id?.let { byId[it.toString()] }?.takeIf { (it.type.childType != null || it.type==EntryType.TASK) && rootOf(it).type.destination == destination }
 
     fun childrenOf(parent: PlannerEntry) = groups[parent.id].orEmpty()
 

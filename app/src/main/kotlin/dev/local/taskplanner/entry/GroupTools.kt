@@ -84,12 +84,29 @@ internal fun PlannerEntry.onHold(entries:List<PlannerEntry>):Boolean = propertie
     }
 }
 
+internal val PlannerEntry.groupWeight get() = properties[WEIGHT]?.toDoubleOrNull()?.takeIf { it.isFinite() && it>0 } ?: 1.0
+
 internal fun PlannerEntry.groupPercent(all:List<PlannerEntry>,day:PlannerDay):Int {
-    val target=properties[TARGET]?.toDoubleOrNull() ?: 0.0
-    if(target>0) return ((properties[AMOUNT]?.toDoubleOrNull() ?: 0.0)*100/target).toInt().coerceIn(0,100)
     val children=directChildren(all)
-    fun weight(e:PlannerEntry)=e.properties[WEIGHT]?.toDoubleOrNull()?.takeIf { it.isFinite() && it>0 } ?: 1.0
-    return (100*children.filter { it.achieved(day) }.sumOf(::weight)/children.sumOf(::weight).coerceAtLeast(0.00001)).toInt()
+    if (type == EntryType.PROJECT) {
+        if (success) return 100
+        if (fromHeart) return 0
+        if (children.isEmpty()) {
+            val state = progress(day)
+            return if(state.count==0) 0 else (100L * state.marked.values.count { it.status == SubtaskStatus.DONE } / state.count).toInt()
+        }
+    }
+    val target=properties[TARGET]?.toDoubleOrNull() ?: 0.0
+    if(type==EntryType.GOAL && target>0) return ((properties[AMOUNT]?.toDoubleOrNull() ?: 0.0)*100/target).toInt().coerceIn(0,100)
+    if(children.isEmpty()) return 0
+    var total=java.math.BigDecimal.ZERO
+    var done=java.math.BigDecimal.ZERO
+    for(child in children) {
+        val weight=child.groupWeight.toBigDecimal()
+        total+=weight
+        if(child.achieved(day)) done+=weight
+    }
+    return done.movePointRight(2).divideToIntegralValue(total).toInt()
 }
 
 @Composable internal fun GroupOverview(item:PlannerEntry,all:List<PlannerEntry>) {
@@ -100,7 +117,7 @@ internal fun PlannerEntry.groupPercent(all:List<PlannerEntry>,day:PlannerDay):In
     val last=recent?.localDate()
     val stale=last!=null && last<LocalDate.now().minusDays(14)
     EntryText(listOfNotNull(p[BEGIN],p[DEADLINE]?.toLongOrNull()?.localDate()).joinToString("  →  ")+
-        "   $percent%  "+(p[TARGET]?.let { "${p[AMOUNT]?:"0"}/$it ${p[UNIT].orEmpty()}" } ?: "按下属权重"),14,EntryAccent)
+        "   $percent%  "+(if(item.type==EntryType.PROJECT) (if(item.fromHeart) "从心 · 手动完成" else "按直属子项目和子任务权重") else p[TARGET]?.let { "${p[AMOUNT]?:"0"}/$it ${p[UNIT].orEmpty()}" } ?: "按下属权重"),14,EntryAccent)
     GroupBar(percent,item.tone.ink,caption=false)
     if(last!=null) EntryText((if(stale) "超过两周未更新 · " else "最近更新 · ")+last,13,if(stale) Amber else EntryMuted)
     val timeline=children.flatMap { child -> child.timeBlocks().map { it.plannedStartAtEpochMillis to child.title } }.sortedBy { it.first }
@@ -131,27 +148,28 @@ internal fun PlannerEntry.groupPercent(all:List<PlannerEntry>,day:PlannerDay):In
 }
 
 internal fun captureTemplate(root:PlannerEntry,entries:List<PlannerEntry>):String {
-    val group=buildList {
-        add(root)
-        for(child in root.directChildren(entries).filterNot { it.isArchived }) {
-            add(child)
-            addAll(child.directChildren(entries).filterNot { it.isArchived })
-        }
-    }
+    val group=listOf(root)+root.descendants(entries)
     return PlannerData(group,emptyList(),Timetable()).records().encode()
 }
 
-internal fun instantiate(raw:String,title:String):List<PlannerEntry> {
+internal fun instantiate(raw:String,title:String,copyDetails:Boolean=false):List<PlannerEntry> {
     val old=raw.decodeRecords().toData().entries
     val ids=old.associate { it.id.toString() to UUID.randomUUID() }
     return old.map { e->
-        val parent=e.type.parentField
+        val parent=e.ownerField
         val link=ids[e.properties[parent]]
         val p=e.duplicate().properties.toMutableMap()
-        p.keys.removeAll(listOf(PROJECT,GOAL,JOURNAL,TOUCHED,AMOUNT,PLAN_DATE,EARLIEST_START,DEADLINE,BEGIN,TIME_BLOCKS,CUSTOM_ALERT,PROJECT_LOG))
+        p[SUBTASK_PROGRESS]?.let { rawProgress ->
+            val state=EntryProgress.decode(rawProgress)
+            p[SUBTASK_PROGRESS]=state.copy(marked=state.marked.mapValues { (_,part) ->
+                part.copy(taskId=part.taskId?.let { ids[it]?.toString() ?: "new" })
+            }).encode()
+        }
+        if(!copyDetails) p.keys.removeAll(listOf(PROJECT,GOAL,SUPER_PROJECT,SUPER_GOAL,JOURNAL,TOUCHED,AMOUNT,PLAN_DATE,EARLIEST_START,DEADLINE,BEGIN,TIME_BLOCKS,CUSTOM_ALERT,PROJECT_LOG))
         e.properties[SEQUENCE]?.split(',')?.mapNotNull { ids[it] }?.takeIf { it.size>1 }?.let { p[SEQUENCE]=it.joinToString(",") }
         if(link!=null && parent!=null) p[parent]=link.toString()
-        p[MILESTONES]?.let { p[MILESTONES]=it.lines().joinToString("\n"){ l->l.removePrefix("✓ ") } }
+        ids[e.properties[GOAL]]?.let { p[GOAL]=it.toString() }
+        if(!copyDetails) p[MILESTONES]?.let { p[MILESTONES]=it.lines().joinToString("\n"){ l->l.removePrefix("✓ ") } }
         p[TOUCHED]=System.currentTimeMillis().toString()
         e.copy(id=ids.getValue(e.id.toString()),title=if(link==null) title else e.title,properties=p)
     }

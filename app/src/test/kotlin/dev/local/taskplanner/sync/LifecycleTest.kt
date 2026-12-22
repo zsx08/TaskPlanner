@@ -8,6 +8,105 @@ import java.time.LocalDate
 import java.util.UUID
 
 class LifecycleTest {
+    @Test fun courseTasksUseNormalLifecycleAndAreIssuedOnlyOnce() {
+        val tomorrow = monday.plusDays(1)
+        val (table, tasks) = term.issueCourseTasks(monday)
+        val task = tasks.single()
+        assertEquals(EntryType.TASK, task.type)
+        assertEquals("预习", task.title)
+        assertEquals(course.id, task.properties[EntryField.COURSE])
+        assertEquals(setOf("数学：复习", "数学：作业"), table.assignmentsOn(monday).map(table::workLabel).toSet())
+        val nextDay = PlannerDay.current(tomorrow.atMinute(0))
+        assertEquals(task, task.afterDay(nextDay))
+        assertEquals(listOf(task), boardTasks(listOf(task),nextDay,emptySet(),nextDay.start).second)
+        val completed = task.copy(properties=task.properties+(EntryField.SUBTASK_PROGRESS to
+            EntryProgress().change(0,SubtaskProgress().toggleCompletion(monday.atMinute(100)),day).encode()))
+        assertTrue(completed.afterDay(nextDay).success)
+        // Deleting an occurrence must survive a sync and must not remove the next occurrence.
+        val saved = PlannerData(emptyList(),emptyList(),table).records().toData().timetable
+        assertTrue(saved.issueCourseTasks(monday).second.isEmpty())
+        assertTrue(saved.issueCourseTasks(tomorrow).second.isEmpty())
+        assertNotEquals(task.id, saved.issueCourseTasks(monday.plusWeeks(1)).second.single().id)
+    }
+
+    @Test fun partiallyCheckedCourseWorkBecomesARealTaskTree() {
+        val key = "${course.id}/$monday/${course.tasks.single().id}"
+        val later = monday.plusDays(4)
+        val deadline = later.atMinute(123)
+        val old = term.copy(work=mapOf(key to WorkState("读第六章",listOf("阅读","练习"),setOf(0),deadline=deadline).encode()),
+            extras=mapOf("dailyPlan/$later" to "[\"$key\"]"))
+        val (table, tasks) = old.issueCourseTasks(later)
+        val all = reconcileTasks(emptyList(),tasks,later.atMinute(0))
+        val data = PlannerData(all,emptyList(),table).records().toData()
+        val parent = data.entries.single { it.ownerId==null }
+        val tomorrow = PlannerDay.current(later.plusDays(1).atMinute(0))
+        assertEquals(listOf(parent.id.toString()),data.timetable.planKeys(later))
+        assertEquals("读第六章",parent.description)
+        assertEquals(deadline.toString(),parent.properties[EntryField.DEADLINE])
+        assertEquals(listOf("阅读","练习"),parent.directChildren(data.entries).map { it.title })
+        val state = parent.progress(tomorrow)
+        assertEquals(SubtaskStatus.DONE,state.marked[0]?.status)
+        assertEquals(SubtaskStatus.OPEN,state.marked[1]?.status)
+        assertEquals(parent,parent.afterDay(tomorrow))
+        assertTrue(data.timetable.issueCourseTasks(later).second.isEmpty())
+        val done = state.change(1,state.marked.getValue(1).toggleCompletion(tomorrow.start),tomorrow)
+        val changed = parent.copy(properties=parent.properties+(EntryField.SUBTASK_PROGRESS to done.encode()))
+        val finished = reconcileTasks(data.entries,listOf(changed),tomorrow.start).first { it.id==parent.id }
+        assertTrue(finished.afterDay(PlannerDay.current(tomorrow.end)).success)
+    }
+
+    @Test fun newRulesSkipPastWeeksButCatchUpAfterDaysOffline() {
+        val weekly = CourseTask(name="报告",fixedWeekday=1,deadline=CourseDeadline(1,"15:00",monday.toString()))
+        val prep = CourseTask(name="预习",offsetDays=-1,time="19:00")
+        val c = Course(name="数学", tasks=listOf(weekly,prep))
+        val empty = Timetable(monday,monday.plusWeeks(3))
+        val tomorrow = monday.plusDays(1)
+        val (saved, first) = empty.saveCourse(c,tomorrow,false).issueCourseTasks(tomorrow,empty)
+        assertTrue(first.isEmpty())
+        assertTrue(saved.assignmentsOn(tomorrow).isEmpty())
+        assertTrue(saved.issueCourseTasks(tomorrow).second.isEmpty())
+        val later = monday.plusWeeks(2).plusDays(1)
+        val (table,tasks) = saved.issueCourseTasks(later)
+        assertEquals(4,tasks.map { it.id }.distinct().size)
+        assertEquals(2,tasks.count { it.title=="报告" })
+        assertEquals(2,tasks.count { it.title=="预习" })
+        assertTrue(tasks.any { it.properties[EntryField.EARLIEST_START]==monday.plusDays(6).atMinute(1140).toString() })
+        assertTrue(tasks.any { it.properties[EntryField.DEADLINE]==monday.plusDays(8).atMinute(900).toString() })
+        assertTrue(table.issueCourseTasks(later).second.isEmpty())
+    }
+
+    @Test fun laterOfflineGenerationDoesNotOverrideARealEdit() {
+        val (table,tasks) = term.issueCourseTasks(monday)
+        val task = tasks.single()
+        val key = "entry/${task.id}"
+        val fresh = PlannerData(tasks,emptyList(),table).records()
+        val edited = fresh + (key to (fresh.getValue(key) + ("title" to "已经在另一台设备编辑")))
+        val previous = CloudCopy(emptyMap(),PlannerData(emptyList(),emptyList(),term).records(),"initial")
+        val pad = CloudCopy(emptyMap(),edited,"pad",edits=mapOf(key to 100L))
+        val phone = CloudCopy(emptyMap(),fresh,"phone",edits=mapOf(key to COURSE_TASK_CREATED))
+        val fromPad = Preview(fresh,previous,pad).automatic(phone.edits).first
+        val fromPhone = Preview(edited,previous,phone).automatic(pad.edits).first
+        for (result in listOf(fromPad,fromPhone)) {
+            assertEquals(edited[key],result[key])
+            assertTrue(result.toData().timetable.issueCourseTasks(monday).second.isEmpty())
+        }
+    }
+
+    @Test fun migrationRestoresYesterdayButSkipsCancelledAndFinishedWork() {
+        val tomorrow = monday.plusDays(1)
+        val key = "${course.id}/$monday/${course.tasks.single().id}"
+        assertEquals("预习",term.issueCourseTasks(tomorrow).second.single().title)
+        assertTrue(term.toggle(key,monday).issueCourseTasks(tomorrow).second.isEmpty())
+        assertTrue(term.copy(work=mapOf(key to WorkState(cancelled=true).encode())).issueCourseTasks(tomorrow).second.isEmpty())
+        val weekly = CourseTask(name="报告",fixedWeekday=1)
+        val a = course.copy(tasks=listOf(weekly))
+        val b = a.copy(id="another",weekday=2)
+        val multiple = term.copy(courses=listOf(a,b))
+        assertEquals(1,multiple.issueCourseTasks(tomorrow).second.size)
+        assertEquals(multiple.issueCourseTasks(tomorrow).second.single().id,
+            multiple.copy(courses=listOf(b,a)).issueCourseTasks(tomorrow).second.single().id)
+    }
+
     @Test fun independentProjectDaysKeepLatestTimestampAndBothSummaries() {
         val item = PlannerEntry(UUID.randomUUID(),EntryType.PROJECT,"阅读","",mapOf(EntryField.HEART to "是"),false)
         val id = "entry/${item.id}"

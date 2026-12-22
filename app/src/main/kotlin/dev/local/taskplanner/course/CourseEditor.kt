@@ -98,6 +98,7 @@ internal fun CourseEditor(
             Toggle("需要作业", course.homework) { course = course.withHomework(it) }
             EntryText("勾选后自动添加作业关联任务。日程中可单独调整某次课的作业。",13,EntryMuted)
             EntryText("课程关联任务 · ${course.tasks.size}",16,bold=true)
+            EntryText("手动添加的关联任务按期生成普通任务，未完成的会保留到下一天。修改或移除规则不影响已生成的任务。",13,EntryMuted)
             for ((index, task) in course.tasks.withIndex()) key(task.id) {
                 Column(Modifier.fillMaxWidth().paperCard(EntryAccent).padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                     fun update(next: CourseTask) {
@@ -230,7 +231,7 @@ private fun CourseEntries(course: Course, planner: dev.local.taskplanner.navigat
             EntryTextInput("${label}名称",name,{ name = it })
             if(type==EntryType.PROJECT) Toggle("从心 · 每天一个子任务",heart) { heart=it }
             EntryDateInput("截止时间（选填）",deadline,{deadline=it},showTodayShortcut=true)
-            EntryChoiceInput("同时${parentField.label}（可选）",parentId,parents.map { FieldChoice(it.id.toString(),it.title) },{parentId=it})
+            if(type==EntryType.PROJECT) EntryChoiceInput("同时${parentField.label}（可选）",parentId,parents.map { FieldChoice(it.id.toString(),it.title) },{parentId=it})
             EntryText("单独保存，解除课程关联会保留${label}和原有进度。",13,EntryMuted)
             if (item != null && belongs(item))
                 EntryButton("解除课程关联",{
@@ -247,7 +248,7 @@ private fun CourseEntries(course: Course, planner: dev.local.taskplanner.navigat
                     }
                     if(deadline.isBlank()) fields.remove(EntryField.DEADLINE) else fields[EntryField.DEADLINE]=deadline
                     if(item==null || !belongs(item)) fields[EntryField.COURSE]=course.id
-                    if(parentId.isEmpty()) fields.remove(parentField) else fields[parentField]=parentId
+                    if(type==EntryType.PROJECT) { if(parentId.isEmpty()) fields.remove(parentField) else fields[parentField]=parentId }
                     if(type==EntryType.TASK && item==null) fields[EntryField.SUBTASK_PROGRESS]=EntryProgress().encode()
                     planner.batch(listOf(entry.copy(title=name.trim(),properties=fields)))
                     open=false

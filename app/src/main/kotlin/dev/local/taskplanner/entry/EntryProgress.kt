@@ -35,8 +35,16 @@ internal data class SubtaskProgress(
     val completedOn: Int? = null,
     val completedAt: Long? = null,
     val name: String = "", val note: String = "", val depends: Int? = null, val remind: Long? = null,
+    val taskId: String? = null, val deployed: Boolean = false,
 ) {
-    fun reset() = SubtaskProgress(name = name, note = note, depends = depends)
+    fun toggleCompletion(now: Long): SubtaskProgress = when (status) {
+        SubtaskStatus.STOPPED -> this
+        SubtaskStatus.DONE -> reset()
+        else -> copy(status = SubtaskStatus.DONE, condition = "", completedOn = PlannerDay.current(now).key,
+            completedAt = now, remind = null)
+    }
+
+    fun reset() = SubtaskProgress(name = name, note = note, depends = depends, taskId = taskId, deployed = deployed)
 }
 
 internal data class EntryProgress(
@@ -57,6 +65,39 @@ internal data class EntryProgress(
         }.filterValues { it != SubtaskProgress() }
         val state = EntryProgress(count,valid)
         return state.copy(stoppedOn = if (state.stopped || state.partial) stoppedOn ?: day.key else null)
+    }
+
+    fun prerequisitesDone(index: Int): Boolean {
+        var parent = marked[index]?.depends
+        var steps = 0
+        while (parent != null) {
+            val prerequisite = marked[parent]
+            if (prerequisite?.status != SubtaskStatus.DONE || ++steps > marked.size) return false
+            parent = prerequisite.depends
+        }
+        return true
+    }
+
+    // Keep original indices for callbacks when completed or blocked boxes disappear.
+    fun visibleProjectSubtasks(): List<Int> {
+        val blocked = marked.keys.filter { index ->
+            index in 0 until count && (marked[index]?.status == SubtaskStatus.DONE || !prerequisitesDone(index))
+        }.sorted()
+        // A sparse list avoids allocating one element per unnamed subtask.
+        val gaps = blocked.mapIndexed { offset, index -> index - offset }
+        return object : AbstractList<Int>() {
+            override val size = count - gaps.size
+            override fun get(index: Int): Int {
+                if (index !in indices) throw IndexOutOfBoundsException()
+                var low = 0
+                var high = gaps.size
+                while (low < high) {
+                    val mid = (low + high) ushr 1
+                    if (gaps[mid] <= index) low = mid + 1 else high = mid
+                }
+                return index + low
+            }
+        }
     }
 
     fun reset() = copy(marked = marked.mapValues { it.value.reset() }.filterValues { it != SubtaskProgress() }, stoppedOn = null)
@@ -81,6 +122,7 @@ internal data class EntryProgress(
         val updates = JSONObject()
         for ((index, state) in marked) {
             updates.put(index.toString(), JSONObject().put("status", state.status.name)
+                .put("taskId",state.taskId).put("deployed",state.deployed.takeIf { it })
                 .put("name", state.name).put("note", state.note).put("depends", state.depends).put("remind",state.remind)
                 .put("condition", state.condition).put("completedOn", state.completedOn).put("completedAt", state.completedAt))
         }
@@ -100,7 +142,8 @@ internal data class EntryProgress(
                     ?: return@mapNotNull null
                 index to SubtaskProgress(status, item.optString("condition"), item.optInt("completedOn").takeIf { it != 0 },
                     item.optLong("completedAt").takeIf { it > 0 }, item.optString("name"),item.optString("note"),
-                    item.optInt("depends",-1).takeIf { it in 0 until count },item.optLong("remind").takeIf { it > 0 })
+                    item.optInt("depends",-1).takeIf { it in 0 until count },item.optLong("remind").takeIf { it > 0 },
+                    item.optString("taskId").takeIf { it.isNotBlank() },item.optBoolean("deployed"))
             }.toMap()
             return EntryProgress(count, byIndex, payload.optInt("stoppedOn").takeIf { it != 0 })
         }
@@ -159,8 +202,12 @@ internal fun PlannerEntry.toggleProjectDay(day:PlannerDay):PlannerEntry {
     return copy(properties=next)
 }
 
-internal fun PlannerEntry.progress(day: PlannerDay): EntryProgress =
-    if(fromHeart) EntryProgress() else EntryProgress.decode(properties[EntryField.SUBTASK_PROGRESS]).forDay(day, isDaily)
+// Omit the progress field for empty projects. Stored task counters always stay positive.
+internal fun PlannerEntry.progress(day: PlannerDay): EntryProgress = when {
+    fromHeart -> EntryProgress()
+    type==EntryType.PROJECT && properties[EntryField.SUBTASK_PROGRESS].isNullOrBlank() -> EntryProgress(0)
+    else -> EntryProgress.decode(properties[EntryField.SUBTASK_PROGRESS]).forDay(day, isDaily)
+}
 
 internal fun PlannerEntry.timeBlocks(): List<TaskTimeBlock> = readSchedule(properties[EntryField.TIME_BLOCKS])
     .mapNotNull { it.toTimeBlock(id) }

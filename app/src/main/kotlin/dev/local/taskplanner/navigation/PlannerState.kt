@@ -18,6 +18,9 @@ import dev.local.taskplanner.entry.afterDay
 import dev.local.taskplanner.entry.reopened
 import dev.local.taskplanner.entry.achieved
 import dev.local.taskplanner.entry.directChildren
+import dev.local.taskplanner.entry.descendants
+import dev.local.taskplanner.entry.archiveBranch
+import dev.local.taskplanner.entry.restoreBranch
 import dev.local.taskplanner.entry.finished
 import dev.local.taskplanner.entry.Routine
 import dev.local.taskplanner.entry.parentField
@@ -82,15 +85,22 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
             val field = requireNotNull(entry.type.parentField)
             check(entry in entries.orEmpty() && (target == null ||
                 target in entries.orEmpty() && target.type.childType == entry.type))
-            entry.copy(properties = if (target == null) entry.properties - field
-                else entry.properties + (field to target.id.toString()))
+            val base = entry.properties - EntryField.SUPER_PROJECT
+            entry.copy(properties = if (target == null) base - field
+                else base + (field to target.id.toString()))
         }
         entries = withContext(Dispatchers.IO) { IdeaReminders.sync(app, changed) }
     }
 
     private fun offerParent(item: PlannerEntry) {
         val all = entries.orEmpty()
-        val parent = LibraryHierarchy(all).parentOf(item) ?: return
+        val hierarchy=LibraryHierarchy(all)
+        var parent = hierarchy.parentOf(item) ?: return
+        val seen = hashSetOf<UUID>()
+        while (parent.type==EntryType.TASK) {
+            if (!seen.add(parent.id) || !parent.achieved(day)) return
+            parent = hierarchy.parentOf(parent) ?: return
+        }
         val children = parent.directChildren(all)
         if (!parent.fromHeart && children.isNotEmpty() && children.all { it.achieved(day) }) finishPrompt = parent
     }
@@ -135,7 +145,6 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
         dev.local.taskplanner.sync.Maintenance.schedule(app)
         sync.capture()
         load()
-        loadTimetable()
         viewModelScope.launch {
             while (isActive) {
                 delay(30_000)
@@ -156,22 +165,23 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
         super.onCleared()
     }
 
-    fun loadTimetable() {
-        viewModelScope.launch {
-            try {
-                timetable = withContext(Dispatchers.IO) { courseStore.read() }
-                courseMessage = null
-            } catch (failure: Exception) {
-                if (failure is CancellationException) throw failure
-                courseMessage = "课表读取失败，请重试"
-            }
-        }
+    private var courseDay: LocalDate? = null
+
+    private suspend fun refreshCourses(next: Timetable? = null) {
+        val date = LocalDate.now()
+        val (table, updated) = withContext(Dispatchers.IO) { courseStore.refresh(next,date) }
+        if (updated != null) entries = updated
+        timetable = table
+        courseDay = date
+        courseMessage = null
+    }
+
+    fun loadTimetable() = update("课表读取失败，请重试。", false) {
+        refreshCourses()
     }
 
     fun saveTimetable(next: Timetable, onSaved: () -> Unit = {}) = update("课表保存失败，请重试。") {
-        withContext(Dispatchers.IO) { courseStore.save(next) }
-        timetable = next
-        courseMessage = null
+        refreshCourses(next)
         onSaved()
     }
 
@@ -189,8 +199,7 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
             courseMessage = invalid.message ?: "无法识别课表"
             return@update
         }
-        withContext(Dispatchers.IO) { courseStore.save(next) }
-        timetable = next
+        refreshCourses(next)
         val count = next.courses.size - before.courses.size
         courseMessage = if (count == 0) "这些课程已导入" else "已添加 $count 个课程时段，请核对学期和小节数"
         if(uncertain>0) courseMessage="$courseMessage。${uncertain} 条格式未识别，保留原文并暂按全周，请长按核对。"
@@ -202,6 +211,12 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
     }
 
     fun load() = update("无法读取条目，请重试。") {
+        try {
+            refreshCourses()
+        } catch (failure: Exception) {
+            if (failure is CancellationException) throw failure
+            courseMessage = "课表读取失败，请重试"
+        }
         val (savedEntries, savedOptions) = withContext(Dispatchers.IO) {
             val records = IdeaReminders.sync(app)
             EntryStore(app).use { store ->
@@ -236,7 +251,7 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
     }
 
     fun addChild(parent: PlannerEntry) {
-        if (parent.type.childType == null || parent.inInbox || parent.isArchived) return
+        if (parent.type !in listOf(EntryType.GOAL,EntryType.PROJECT) || parent.inInbox || parent.isArchived) return
         error = null
         editor = EntryEdit(null, parent = parent)
     }
@@ -264,7 +279,7 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
     fun returnToCandidates(entry: PlannerEntry) = update("退回候选失败，请重试。") {
         val candidate = entry.asCandidate(entries.orEmpty())
         val archived = entry.archiveAs("退回候选", candidate.id)
-        entries = withContext(Dispatchers.IO) { IdeaReminders.sync(app, listOf(archived, candidate)) }
+        entries = withContext(Dispatchers.IO) { IdeaReminders.sync(app, entries.orEmpty().archiveBranch(entry,archived,day) + candidate) }
         destination = AppDestination.Ideas
         decisionId = candidate.id
         closeEditor()
@@ -280,12 +295,20 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
         editor = null
     }
 
-    fun save(entry: PlannerEntry) = update("保存失败，请重试。") {
+    fun save(entry: PlannerEntry, openIndex:Int?=null) = update("保存失败，请重试。") {
         val source = editor?.converting
         val changes = if (source == null) listOf(entry) else listOf(
             source.archiveAs("转为${entry.type.label}", entry.id), entry,
         )
         entries = withContext(Dispatchers.IO) { IdeaReminders.sync(app, changes) }
+        if (openIndex!=null) {
+            val saved = entries.orEmpty().first { it.id==entry.id }
+            val childId = saved.progress(day).marked[openIndex]?.taskId
+            entries.orEmpty().find { it.id.toString()==childId }?.let {
+                openLibraryEditor(it)
+                return@update
+            }
+        }
         if (source != null) decisionId = null
         val followEntry = destination != AppDestination.Planning && (source != null || editor?.existing?.inInbox != false ||
             (editor?.fullEdit == true && !entry.isArchived && destination != AppDestination.FilteredViews &&
@@ -342,16 +365,16 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
             properties[EntryField.ROUTINE_LOG] = Routine(properties).record(LocalDate.now(), if (progress.finished) "完成" else "")
         }
         val changed = entry.copy(properties = properties)
-        withContext(Dispatchers.IO) { EntryStore(app).use { it.save(changed) } }
+        entries = withContext(Dispatchers.IO) { IdeaReminders.sync(app,listOf(changed)) }
         if(next.status==SubtaskStatus.DONE) {
             val ready=progress.marked.filterValues { it.depends==index && it.status in listOf(SubtaskStatus.OPEN,SubtaskStatus.WAITING) }
             if(ready.isNotEmpty()) android.widget.Toast.makeText(app,"前置已完成 · "+ready.map { (i,s)->s.name.ifBlank{"子任务 ${i+1}"} }.joinToString(),android.widget.Toast.LENGTH_LONG).show()
         }
-        entries = replaceEntries(entries.orEmpty(), listOf(changed))
-        if (changed.progress(now).finished) {
+        val saved = entries.orEmpty().first { it.id==id }
+        if (saved.progress(now).finished) {
             if (changed.type == EntryType.PROJECT && changed.directChildren(entries.orEmpty()).none {
-                    !it.isArchived && !it.achieved(now) }) finishPrompt = changed
-            else offerParent(changed)
+                    !it.isArchived && !it.achieved(now) }) finishPrompt = saved
+            else offerParent(saved)
         }
     }
 
@@ -359,6 +382,7 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
         val now = PlannerDay.current()
         day = now
         if (busy) return
+        val refreshCoursesToday = timetable != null && courseDay != now.start.localDate()
         val instant = System.currentTimeMillis()
         if (entries.orEmpty().any { (it.returnAt ?: Long.MAX_VALUE) <= instant || it.activeIdea && it.stage == IdeaStage.PLAN && (it.planTime ?: Long.MAX_VALUE) <= instant }) {
             update("更新计划失败，下次将重试。") {
@@ -367,22 +391,32 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
             return
         }
         val openedId = editor?.existing?.id ?: editor?.parent?.id
-        val due = dueForArchive(entries.orEmpty(), now).filterNot { it.id==openedId }
-        if (due.isEmpty()) return
+        val due = dueForArchive(entries.orEmpty(), now,openedId)
+        if (due.isEmpty() && !refreshCoursesToday) return
         update("自动归档失败，下次将重试。") {
-            withContext(Dispatchers.IO) { EntryStore(app).use { it.saveAll(due) } }
-            entries = replaceEntries(entries.orEmpty(), due)
+            if (due.isNotEmpty()) {
+                withContext(Dispatchers.IO) { EntryStore(app).use { it.saveAll(due) } }
+                entries = replaceEntries(entries.orEmpty(), due)
+            }
+            if (refreshCoursesToday) refreshCourses()
         }
     }
 
-    private fun dueForArchive(list: List<PlannerEntry>, today: PlannerDay): List<PlannerEntry> {
-        return list.available().mapNotNull { entry -> entry.afterDay(today).takeIf { it != entry } }
+    private fun dueForArchive(list: List<PlannerEntry>, today: PlannerDay,editing:UUID?=null): List<PlannerEntry> {
+        return list.available().flatMap { entry ->
+            val archived=entry.afterDay(today)
+            when {
+                archived==entry -> emptyList()
+                !archived.isArchived -> listOf(archived)
+                else -> list.archiveBranch(entry,archived,today).takeUnless { group->group.any { it.id==editing } }.orEmpty()
+            }
+        }
     }
 
     fun restore(entry: PlannerEntry) = update("恢复失败，请重试") {
         if (!entry.isArchived) return@update
         val active = entry.reopened()
-        entries = withContext(Dispatchers.IO) { IdeaReminders.sync(app, listOf(active)) }
+        entries = withContext(Dispatchers.IO) { IdeaReminders.sync(app, entries.orEmpty().restoreBranch(entry)) }
         val tree = LibraryHierarchy(entries.orEmpty())
         selectTab(tree.rootOf(active).type.destination)
         showChildren(tree.parentOf(active))
@@ -395,9 +429,9 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
         val all = entries.orEmpty()
         val original=all.single { it.id==entry.id }
         check(original==entry || (entry.fromHeart && original.type==entry.type && editor?.existing==original))
-        val children = entry.directChildren(all).filterNot { it.isArchived }
+        val children = entry.descendants(all)
         check(children.all { it.achieved(day) })
-        val changes = children.map { it.archiveAs("已完成") } + entry.archiveAs("已完成")
+        val changes = all.archiveBranch(entry,entry.archiveAs("已完成"),day)
         entries = withContext(Dispatchers.IO) { IdeaReminders.sync(app, changes) }
         offerParent(entry)
         closeEditor()
@@ -411,7 +445,7 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
     fun delete(id: UUID) = update("删除失败，请重试。", false) {
         val entry = entries.orEmpty().firstOrNull { it.id == id } ?: return@update
         if (!entry.isArchived && !entry.inInbox && entry.type == EntryType.IDEA) return@update
-        entries = withContext(Dispatchers.IO) { EntryStore(app).use { it.deleteEntry(entry) } }
+        entries = withContext(Dispatchers.IO) { EntryStore(app).use { it.deleteEntry(entry) }; IdeaReminders.sync(app) }
         closeEditor()
     }
 
@@ -420,8 +454,7 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
             it.id == id && it.type == EntryType.TASK && !it.inInbox && !it.isArchived
         } ?: return@update
         val archived = task.archiveAs("取消计划（失败）")
-        withContext(Dispatchers.IO) { EntryStore(app).use { it.save(archived) } }
-        entries = replaceEntries(entries.orEmpty(), listOf(archived))
+        entries = withContext(Dispatchers.IO) { IdeaReminders.sync(app, entries.orEmpty().archiveBranch(task,archived,day)) }
         closeEditor()
     }
 
@@ -450,9 +483,9 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
             EntryStore(app).use { store ->
                 store.transaction {
                     rows.forEach { store.deleteEntry(it) }
-                    store.entries()
                 }
             }
+            IdeaReminders.sync(app)
         }
     }
 
