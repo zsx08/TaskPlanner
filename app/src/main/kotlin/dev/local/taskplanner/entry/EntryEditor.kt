@@ -179,40 +179,10 @@ internal fun EntryEditor(
             return
         }
         val entryId = UUID.fromString(id)
-        if (plan && !inInbox && existing?.isArchived != true &&
-            (values[EntryField.EXPECTED_START.name]?.toLongOrNull() ?: 0L) <= System.currentTimeMillis()) {
-            formError = "请选择未来的计划提醒时间。"
-            return
-        }
         val count = countText.ifEmpty { minimumCount.toString() }.toIntOrNull()
-        if(weighted && !values[EntryField.WEIGHT.name].isNullOrBlank() &&
-            values[EntryField.WEIGHT.name]?.toDoubleOrNull()?.let { it.isFinite() && it>0 } != true) {
-            formError="项目内权重请填写正数，留空默认为 1。"
-            return
-        }
-        if(!inInbox && type==EntryType.GOAL && listOf(EntryField.TARGET,EntryField.AMOUNT).any { f->
-            val v=values[f.name].orEmpty()
-            v.isNotBlank() && v.toDoubleOrNull()?.let { it.isFinite() && (it>0 || it==0.0 && f==EntryField.AMOUNT) }!=true
-        }) {
-            formError="目标值应大于零，当前值可从零开始"
-            return
-        }
-        if (type in listOf(EntryType.PROJECT,EntryType.TASK) && count != null && count > 10000) {
-            formError = "单次拆分最多支持 10000 个直属子任务。"
-            return
-        }
-        if(!inInbox && propertiesInvalid(values,fields,type)) {
-            formError="检查结束日期、提醒时间（08:00）和提前分钟（0～43200，逗号分隔）"
-            return
-        }
-        if (type.hasProgress && !heart && (count == null || count < minimumCount)) {
-            formError = "子任务数至少为 $minimumCount。"
-            return
-        }
-        if (type.hasSchedule && slots.any { it.invalidInput(drafts) }) {
-            formError = "请检查日程时间，年份填 4 位，其余填 1–2 位。"
-            return
-        }
+        formError = validateEntryInput(type, values, count, minimumCount, inInbox,
+            existing?.isArchived == true, plan, weighted, heart, slots, drafts, System.currentTimeMillis())
+        if (formError != null) return
         val plannedSlots = if (type.hasSchedule) slots.map {
             if(it.start==null && (!inInbox || !it.empty)) it.copy(start=inputDate.atMinute(0)) else it
         }.filterNot { it.empty } else emptyList()

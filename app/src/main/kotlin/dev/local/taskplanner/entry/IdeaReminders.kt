@@ -42,32 +42,13 @@ internal object IdeaReminders {
     @Synchronized
     fun sync(context: Context, changes: List<PlannerEntry> = emptyList()): List<PlannerEntry> {
         val now = System.currentTimeMillis()
-        val due = mutableListOf<PlannerEntry>()
-        val entries = EntryStore(context).use { store ->
-            val records = store.entries().asReversed().associateByTo(linkedMapOf()) { it.id }
-            val writes = changes.associateByTo(linkedMapOf()) { it.id }
-            val previous = records.toMap()
-            records.putAll(writes)
-            val goals = records.values.filter { it.type==EntryType.GOAL && !it.isArchived && !it.inInbox }.associateBy { it.id.toString() }
-            for (record in records.values) {
-                val linked = record.withGoalArea(previous[record.id],goals[record.properties[GOAL]])
-                val updated = if ((linked.returnAt ?: Long.MAX_VALUE) <= now) linked.resumeEntry() else linked
-                if (updated != record) writes[record.id] = updated
-                if (!record.activeIdea || record.stage != IdeaStage.PLAN) continue
-                val time = record.planTime ?: continue
-                if (time > now) continue
-                val candidate = record.moveTo(IdeaStage.CANDIDATE)
-                val changed = candidate.copy(properties = candidate.properties + (PLAN_DUE to time.toString()))
-                writes[record.id] = changed
-                due.add(changed)
-            }
-            for (item in reconcileTasks(previous.values.toList(),writes.values.toList(),now)) {
-                if (previous[item.id] != item) writes[item.id] = item
-            }
-            store.saveAll(writes.values.toList())
-            records.putAll(writes)
-            records.values.toList().asReversed()
+        val result = EntryStore(context).use { store ->
+            val changeset = resolveEntryChanges(store.entries(), changes, now)
+            store.saveAll(changeset.writes)
+            changeset
         }
+        val entries = result.entries
+        val due = result.due
         val next = entries.filter { it.activeIdea && it.stage == IdeaStage.PLAN }.mapNotNull { it.planTime }.minOrNull()
         val resume = entries.mapNotNull { it.returnAt }.minOrNull()
         val regular=runCatching { Alerts.next(context,entries,now) }.onFailure { Log.e("Planner","Reminder unavailable",it) }.getOrNull()
