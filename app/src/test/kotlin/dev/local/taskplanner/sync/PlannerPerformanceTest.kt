@@ -153,4 +153,38 @@ class PlannerPerformanceTest {
             assertEquals(expected,slots.conflictKeys())
         }
     }
+
+    @Test fun offlineEditsToSeparateBranchesSurviveRoundTripAndRepair() {
+        val projects = List(50) { row(it,EntryType.PROJECT) }
+        val tasks = List(1000) { row(100+it,EntryType.TASK,projects[it/20].id) }
+        val saved = reconcileTasks(emptyList(),projects+tasks,now).asReversed()
+        fun records(rows: List<PlannerEntry>) = PlannerData(rows,emptyList(),Timetable(date)).records()
+        fun edit(items: List<PlannerEntry>): Records {
+            val marked = EntryProgress().change(0,SubtaskProgress().toggleCompletion(now),day)
+            val changes = items.map { it.copy(properties=it.properties+(SUBTASK_PROGRESS to marked.encode())) }
+            return records(resolveEntryChanges(saved,changes,now).entries)
+        }
+        val before = records(saved)
+        val phone = edit(tasks.filterIndexed { i,_ -> i%20 == 1 })
+        val tablet = edit(tasks.filterIndexed { i,_ -> i%20 == 2 })
+        val merged = merge(before,phone,tablet)
+        assertTrue(merged.conflicts.isEmpty())
+        assertEquals(merged.records,merge(before,tablet,phone).records)
+        val restored = merged.records.encode().decodeRecords().toData()
+        val result = resolveEntryChanges(restored.entries,emptyList(),now)
+        val index = EntryIndex(result.entries)
+        assertEquals(1050,result.entries.size)
+        for (project in projects) assertEquals(10,index.percent(project,day))
+        assertTrue(resolveEntryChanges(result.entries,emptyList(),now).writes.isEmpty())
+    }
+
+    @Test fun validationAllowsEmptyProjectsAndRejectsInvalidTaskCounts() {
+        fun error(type: EntryType, n: Int) = validateEntryInput(type,emptyMap(),n,
+            if (type == EntryType.PROJECT) 0 else 1,false,false,false,false,false,
+            emptyList(),emptyMap(),now)
+        assertNull(error(EntryType.PROJECT,0))
+        assertNotNull(error(EntryType.TASK,0))
+        assertNull(error(EntryType.TASK,10000))
+        assertNotNull(error(EntryType.TASK,10001))
+    }
 }
