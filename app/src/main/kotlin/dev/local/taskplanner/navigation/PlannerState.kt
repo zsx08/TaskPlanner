@@ -25,6 +25,7 @@ import dev.local.taskplanner.entry.finished
 import dev.local.taskplanner.entry.Routine
 import dev.local.taskplanner.entry.parentField
 import dev.local.taskplanner.entry.EntryStore
+import dev.local.taskplanner.entry.EntryDeletion
 import dev.local.taskplanner.entry.EntryType
 import dev.local.taskplanner.entry.timeBlocks
 import dev.local.taskplanner.entry.localDate
@@ -441,10 +442,11 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
         return list.map { byId[it.id] ?: it }
     }
 
-    fun delete(id: UUID) = update("删除失败，请重试。", false) {
-        val entry = entries.orEmpty().firstOrNull { it.id == id } ?: return@update
-        if (!entry.isArchived && !entry.inInbox && entry.type == EntryType.IDEA) return@update
-        entries = withContext(Dispatchers.IO) { EntryStore(app).use { it.deleteEntries(listOf(entry)) }; IdeaReminders.sync(app) }
+    fun delete(deletion: EntryDeletion) = update("删除失败，请刷新后重试。", false) {
+        entries = withContext(Dispatchers.IO) {
+            EntryStore(app).use { it.deleteEntries(deletion) }
+            IdeaReminders.sync(app)
+        }
         closeEditor()
     }
 
@@ -474,13 +476,6 @@ internal class PlannerState(private val app: Application) : AndroidViewModel(app
                 change(it)
                 it.options()
             }
-        }
-    }
-
-    fun deleteBatch(rows: List<PlannerEntry>) = update("批量删除失败",false) {
-        entries = withContext(Dispatchers.IO) {
-            EntryStore(app).use { it.deleteEntries(rows) }
-            IdeaReminders.sync(app)
         }
     }
 

@@ -9,6 +9,63 @@ import java.time.LocalDate
 import java.util.UUID
 
 class PlannerFeaturesTest {
+    @Test fun deletingNestedTaskRemovesOnlyItsBranchAndSurvivesSync() {
+        val project = task.copy(type = EntryType.PROJECT, properties = emptyMap())
+        val parent = task.copy(id = UUID.randomUUID(), properties = mapOf(
+            PROJECT to project.id.toString(), SUBTASK_PROGRESS to EntryProgress(2).encode()))
+        val initial = reconcileTasks(emptyList(), listOf(project, parent), day.start)
+        val (child, sibling) = parent.directChildren(initial)
+        val split = child.copy(properties = child.properties + (SUBTASK_PROGRESS to EntryProgress(2).encode()))
+        val all = reconcileTasks(initial, listOf(split), day.start)
+        val branch = all.single { it.id == child.id }
+        val leaves = branch.directChildren(all)
+        val deletion = EntryDeletion(all, listOf(branch))
+        deletion.verify(all)
+        assertEquals(2, deletion.extraCount)
+        assertEquals((leaves + branch).toSet(), deletion.rows.values.toSet())
+        val kept = all.filterNot { it.id.toString() in deletion.rows }
+        val after = resolveEntryChanges(kept, emptyList(), day.start).entries
+        val expected = setOf(project.id, parent.id, sibling.id)
+        assertEquals(expected, after.map { it.id }.toSet())
+        val saved = after.single { it.id == parent.id }.progress(day)
+        assertEquals(1, saved.count)
+        assertEquals(sibling.id.toString(), saved.marked.getValue(0).taskId)
+        val base = PlannerData(all, emptyList(), table).records()
+        val local = PlannerData(after, emptyList(), table).records()
+        val merged = merge(base, local, base)
+        assertTrue(merged.conflicts.isEmpty())
+        val restored = reconcileTasks(merged.records.toData().entries, emptyList(), day.start)
+        assertEquals(expected, restored.map { it.id }.toSet())
+    }
+
+    @Test fun batchDeletionDeduplicatesOverlappingSelectionsAndKeepsIndependentArchives() {
+        fun child(parent: PlannerEntry) = task.copy(id = UUID.randomUUID(),
+            properties = mapOf(PROJECT to parent.id.toString()))
+        val first = child(task)
+        val nested = child(first)
+        val history = child(task).archiveAs("已完成").let { it.copy(properties = it.properties + (ARCHIVED_AT to "1")) }
+        val all = listOf(task, first, nested, history)
+        val batch = EntryDeletion(all, listOf(first, task))
+        batch.verify(all)
+        assertEquals(1, batch.extraCount)
+        assertEquals(setOf(task, first, nested), batch.rows.values.toSet())
+        val archived = all.archiveBranch(task, task.archiveAs("已完成"), day) + history
+        val permanent = EntryDeletion(archived, listOf(archived.first()))
+        assertEquals(batch.rows.keys, permanent.rows.keys)
+        val project = task.copy(type = EntryType.PROJECT)
+        assertEquals(listOf(project), EntryDeletion(all - task + project, listOf(project)).rows.values.toList())
+    }
+
+    @Test fun changedSubtasksInvalidateConfirmedDeletion() {
+        val part = task.copy(id = UUID.randomUUID(), properties = mapOf(PROJECT to task.id.toString()))
+        val all = listOf(task, part)
+        val deletion = EntryDeletion(all, listOf(task))
+        assertThrows(IllegalStateException::class.java) { deletion.verify(all + part.copy(id = UUID.randomUUID())) }
+        assertThrows(IllegalStateException::class.java) { deletion.verify(listOf(task, part.copy(title = "其他设备修改"))) }
+        assertThrows(IllegalStateException::class.java) { deletion.verify(listOf(task)) }
+        deletion.verify(all + task.copy(id = UUID.randomUUID()))
+    }
+
     @Test fun projectsWithNoTaskSlotsOnlyCountTheirRealChildren() {
         val root=task.copy(type=EntryType.PROJECT,properties=emptyMap())
         val a=root.copy(id=UUID.randomUUID(),properties=mapOf(SUPER_PROJECT to root.id.toString()))

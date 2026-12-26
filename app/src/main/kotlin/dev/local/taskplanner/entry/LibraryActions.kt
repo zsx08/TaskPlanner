@@ -76,10 +76,18 @@ internal fun Actions(planner: PlannerState, list: List<PlannerEntry>, selected: 
             },enabled = allowed)
         }
         EntryButton("删除", {
-            AlertDialog.Builder(context).setTitle("永久删除 ${current.size} 条？")
-                .setMessage("下属条目保留。此操作无法撤销。\n" + current.take(6).joinToString("\n") { it.title })
+            val deletion = EntryDeletion(planner.entries.orEmpty(), current)
+            val message = buildString {
+                if (deletion.extraCount > 0) append("除选中条目外，还将删除 ${deletion.extraCount} 条子任务及其日程。\n")
+                if (current.any { it.type == EntryType.PROJECT || it.type == EntryType.GOAL })
+                    append("删除目标或项目时，未选中的下属条目保留。\n")
+                append("此操作无法撤销。\n")
+                append(current.take(6).joinToString("\n") { it.title })
+            }
+            AlertDialog.Builder(context).setTitle("永久删除 ${deletion.rows.size} 条？")
+                .setMessage(message)
                 .setNegativeButton("取消",null).setPositiveButton("删除") { _,_ ->
-                    planner.deleteBatch(current); close()
+                    planner.delete(deletion); close()
                 }.show()
         }, color = EntryDanger, enabled = allowed)
     }

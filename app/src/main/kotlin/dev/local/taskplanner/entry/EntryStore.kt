@@ -283,16 +283,12 @@ internal class EntryStore(context: Context) : SQLiteOpenHelper(context, "planner
         }
     }
 
-    fun deleteEntries(targets: List<PlannerEntry>) = transaction {
-        if (targets.isEmpty()) return@transaction
+    fun deleteEntries(deletion: EntryDeletion) = transaction {
+        val deleted = deletion.rows
+        if (deleted.isEmpty()) return@transaction
         val db = writableDatabase
         val rows = entries()
-        val byId = rows.associateBy { it.id }
-        val deleted = targets.associateBy { it.id.toString() }
-        for (entry in targets) {
-            check(entry.isArchived || entry.inInbox || entry.type != EntryType.IDEA)
-            check(byId[entry.id] == entry)
-        }
+        deletion.verify(rows)
         for (id in deleted.keys) {
             check(db.delete("entries","id=?",arrayOf(id)) == 1)
         }

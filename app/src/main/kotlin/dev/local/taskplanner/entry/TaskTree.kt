@@ -5,6 +5,31 @@ import java.util.UUID
 
 internal val PlannerEntry.boardHidden get() = type == EntryType.PROJECT && properties[HIDE_BOARD] == "是"
 
+internal class EntryDeletion(entries: List<PlannerEntry>, private val selected: List<PlannerEntry>) {
+    // Follow actual task ownership, including undeployed tasks. A separate archive
+    // operation starts a new branch of history, just as it does for restoreBranch.
+    val rows: Map<String, PlannerEntry> = buildMap {
+        val index = EntryIndex(entries)
+        val queue = ArrayDeque(selected)
+        while (queue.isNotEmpty()) {
+            val item = queue.removeFirst()
+            if (put(item.id.toString(), item) != null) continue
+            if (item.type != EntryType.TASK || item.inInbox) continue
+            for (child in index.children(item)) {
+                if (child.properties[ARCHIVED_AT] == item.properties[ARCHIVED_AT]) queue.add(child)
+            }
+        }
+    }
+    val extraCount get() = rows.size - selected.distinctBy { it.id }.size
+
+    // A sync between displaying the dialog and confirming must not enlarge the deletion.
+    fun verify(current: List<PlannerEntry>) {
+        val byId = current.associateBy { it.id }
+        check(selected.all { byId[it.id] == it && (it.isArchived || it.inInbox || it.type != EntryType.IDEA) })
+        check(EntryDeletion(current, selected).rows == rows)
+    }
+}
+
 // Archive a whole branch together; an individually cancelled child keeps its own history.
 internal fun List<PlannerEntry>.archiveBranch(root:PlannerEntry, archived:PlannerEntry, day:PlannerDay):List<PlannerEntry> {
     val stamp = archived.properties.getValue(ARCHIVED_AT)

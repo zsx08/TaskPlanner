@@ -77,7 +77,7 @@ internal fun EntryEditor(
     saving: Boolean,
     error: String?,
     onClose: () -> Unit,
-    onDelete: (UUID) -> Unit,
+    onDelete: (EntryDeletion) -> Unit,
     onRestore: (PlannerEntry) -> Unit,
     onFinishGroup: (PlannerEntry) -> Unit,
     onSave: (PlannerEntry) -> Unit,
@@ -294,11 +294,12 @@ internal fun EntryEditor(
             EntryButton(
                 label = "删除",
                 onClick = {
+                    val deletion = EntryDeletion(entries, listOf(existing))
                     AlertDialog.Builder(context).setTitle("删除条目？")
                         .setMessage(if (existing.inInbox) "将「${existing.title}」从收集箱删除。"
                             else "将删除「${existing.title}」的全部日程时间段。")
                         .setNegativeButton("取消", null)
-                        .setPositiveButton("确认删除") { _, _ -> onDelete(existing.id) }
+                        .setPositiveButton("确认删除") { _, _ -> onDelete(deletion) }
                         .show()
                 },
                 modifier = Modifier.align(Alignment.End).padding(end = 16.dp, bottom = 6.dp),
@@ -340,9 +341,12 @@ internal fun EntryEditor(
                                 .setNegativeButton("取消", null).setPositiveButton("恢复") { _, _ -> onRestore(existing) }.show()
                         }, enabled = !saving)
                         EntryButton("永久删除", {
+                            val deletion = EntryDeletion(entries, listOf(existing))
                             AlertDialog.Builder(context).setTitle("永久删除「${existing.title}」？")
-                                .setMessage("归档记录将被移除，下属条目保留。")
-                                .setNegativeButton("取消", null).setPositiveButton("永久删除") { _, _ -> onDelete(existing.id) }.show()
+                                .setMessage(if (deletion.extraCount > 0)
+                                    "将同时删除一起归档的 ${deletion.extraCount} 条子任务。此操作无法撤销。"
+                                    else "将永久移除此条归档记录。此操作无法撤销。")
+                                .setNegativeButton("取消", null).setPositiveButton("永久删除") { _, _ -> onDelete(deletion) }.show()
                         }, color = EntryDanger, enabled = !saving)
                     }
                 } else if (existing.type.childType != null) {
@@ -535,16 +539,19 @@ internal fun EntryEditor(
                 }, Modifier.weight(1f), compact=true, enabled = !saving)
                 EntryButton("直接删除", {
                     val label = existing.type.label
+                    val deletion = EntryDeletion(entries, listOf(existing))
                     val impact = when (existing.type) {
                         EntryType.GOAL -> "直属子目标和项目将解除与此目标的关联。"
                         EntryType.PROJECT -> "直属子项目和任务将解除与此项目的关联，关联日程保留。"
-                        EntryType.TASK -> "任务自身的日程将删除，直属子任务将移至任务库独立保留。"
+                        EntryType.TASK -> if (deletion.extraCount > 0)
+                            "将同时删除各级子任务共 ${deletion.extraCount} 条，以及这些任务的日程。单独归档的记录保留。"
+                            else "该任务的日程也会删除。"
                         else -> "该条目的日程也会删除。"
                     }
                     AlertDialog.Builder(context).setTitle("永久删除$label？")
                         .setMessage("将永久删除「${existing.title}」，不会归档，无法恢复。\n\n$impact")
                         .setNegativeButton("保留$label", null)
-                        .setPositiveButton("确认删除") { _, _ -> onDelete(existing.id) }.show()
+                        .setPositiveButton("确认删除") { _, _ -> onDelete(deletion) }.show()
                 }, Modifier.weight(1f), compact=true, enabled = !saving, color = EntryDanger)
             }
         }
